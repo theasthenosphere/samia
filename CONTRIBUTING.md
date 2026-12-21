@@ -6,7 +6,7 @@ focused changes. The project is primarily tested as a single-user system on Linu
 ## Development setup
 
 ```bash
-git clone https://github.com/theasthenosphere/samia.git
+git clone https://github.com/theasthenosphere/stam-tide.git
 cd samia
 python3 -m venv .venv
 . .venv/bin/activate

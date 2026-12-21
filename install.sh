@@ -9,7 +9,7 @@
 #   - --yes flag is passed
 #
 # From a clone:   bash install.sh   (recommended; works for a private repo too)
-# Raw one-liner:  curl -fsSL https://raw.githubusercontent.com/theasthenosphere/samia/main/install.sh | bash
+# Raw one-liner:  curl -fsSL https://raw.githubusercontent.com/theasthenosphere/stam-tide/main/install.sh | bash
 #                 (only resolves once the repo is PUBLIC — for a private repo,
 #                  clone with credentials/'gh auth' and run from the clone)
 #
@@ -140,7 +140,7 @@ ask_path() {
 }
 
 # ---- Static constants (no defaults yet) --------------------------------------
-REPO="https://github.com/theasthenosphere/samia.git"
+REPO="https://github.com/theasthenosphere/stam-tide.git"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || true)"
 
 # ---- Detect "explicitly set in environment" BEFORE applying defaults ---------

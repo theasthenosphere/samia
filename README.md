@@ -59,7 +59,7 @@ repository.
 ## Install
 
 ```sh
-git clone https://github.com/theasthenosphere/samia.git
+git clone https://github.com/theasthenosphere/stam-tide.git
 cd samia
 bash install.sh              # interactive installer
 bash install.sh --dry-run    # print the resolved plan without changing anything
