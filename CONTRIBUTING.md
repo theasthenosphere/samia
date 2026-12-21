@@ -7,7 +7,7 @@ focused changes. The project is primarily tested as a single-user system on Linu
 
 ```bash
 git clone https://github.com/theasthenosphere/stam-tide.git
-cd samia
+cd stam-tide
 python3 -m venv .venv
 . .venv/bin/activate
 pip install -e '.[test]'

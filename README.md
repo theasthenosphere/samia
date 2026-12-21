@@ -60,7 +60,7 @@ repository.
 
 ```sh
 git clone https://github.com/theasthenosphere/stam-tide.git
-cd samia
+cd stam-tide
 bash install.sh              # interactive installer
 bash install.sh --dry-run    # print the resolved plan without changing anything
 bash install.sh --yes        # accept detected defaults
