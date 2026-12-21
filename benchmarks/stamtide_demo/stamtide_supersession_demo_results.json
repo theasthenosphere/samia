@@ -1,0 +1,68 @@
+{
+  "budget_top_k": 2,
+  "query_plan": "What is the current Project Atlas training and storage plan?",
+  "query_undecided": "What is the final public release license for Project Atlas?",
+  "arm1_recent_only": {
+    "retrieved": [
+      "decoy_linter.md",
+      "decoy_ui_font.md"
+    ],
+    "has_current_plan_v2": false,
+    "resurrected_old_plan_v1": false
+  },
+  "arm2_flat_vector": {
+    "plan_hits": [
+      [
+        0.7297,
+        "plan_v2.md"
+      ],
+      [
+        0.7186,
+        "plan_v1.md"
+      ]
+    ],
+    "has_current_plan_v2": true,
+    "resurrected_old_plan_v1": true,
+    "undecided_hits": [
+      [
+        0.4222,
+        "plan_v2.md"
+      ],
+      [
+        0.3513,
+        "decoy_ui_font.md"
+      ]
+    ]
+  },
+  "arm3_stam_tide": {
+    "valid_at_2026_12_21": [
+      "decoy_linter.md",
+      "decoy_ui_font.md",
+      "plan_v2.md"
+    ],
+    "plan_hits": [
+      [
+        0.7297,
+        "plan_v2.md"
+      ],
+      [
+        0.3721,
+        "decoy_ui_font.md"
+      ]
+    ],
+    "has_current_plan_v2": true,
+    "resurrected_old_plan_v1": false,
+    "cites_supersession": "plan_v1.md",
+    "undecided_hits_above_threshold": [
+      [
+        0.4222,
+        "plan_v2.md"
+      ],
+      [
+        0.3513,
+        "decoy_ui_font.md"
+      ]
+    ],
+    "abstained_on_undecided": false
+  }
+}

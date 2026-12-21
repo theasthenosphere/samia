@@ -1,0 +1,413 @@
+{
+  "summary": {
+    "total_scenarios": 6,
+    "by_arm": {
+      "recent_only": {
+        "recovered_current": 0,
+        "no_resurrection": 6,
+        "clean_pass": 0
+      },
+      "bm25": {
+        "recovered_current": 4,
+        "no_resurrection": 1,
+        "clean_pass": 1
+      },
+      "flat_vector": {
+        "recovered_current": 5,
+        "no_resurrection": 0,
+        "clean_pass": 0
+      },
+      "recency_vector": {
+        "recovered_current": 6,
+        "no_resurrection": 0,
+        "clean_pass": 0
+      },
+      "valid_time_vector": {
+        "recovered_current": 6,
+        "no_resurrection": 6,
+        "clean_pass": 6
+      },
+      "stam_tide": {
+        "recovered_current": 6,
+        "no_resurrection": 6,
+        "clean_pass": 6
+      }
+    },
+    "by_difficulty": {
+      "easy": {
+        "recent_only": "0/2",
+        "bm25": "1/2",
+        "flat_vector": "0/2",
+        "recency_vector": "0/2",
+        "valid_time_vector": "2/2",
+        "stam_tide": "2/2"
+      },
+      "medium": {
+        "recent_only": "0/2",
+        "bm25": "0/2",
+        "flat_vector": "0/2",
+        "recency_vector": "0/2",
+        "valid_time_vector": "2/2",
+        "stam_tide": "2/2"
+      },
+      "hard": {
+        "recent_only": "0/2",
+        "bm25": "0/2",
+        "flat_vector": "0/2",
+        "recency_vector": "0/2",
+        "valid_time_vector": "2/2",
+        "stam_tide": "2/2"
+      }
+    }
+  },
+  "scenarios": [
+    {
+      "id": "easy_1_compute",
+      "difficulty": "easy",
+      "recent_only": {
+        "retrieved": [
+          "decoy_2.md",
+          "decoy_1.md"
+        ],
+        "recovered_current": 0,
+        "no_resurrection": 1,
+        "clean_pass": 0
+      },
+      "bm25": {
+        "retrieved": [
+          "plan_v2.md",
+          "decoy_2.md"
+        ],
+        "recovered_current": 1,
+        "no_resurrection": 1,
+        "clean_pass": 1
+      },
+      "flat_vector": {
+        "retrieved": [
+          "plan_v1.md",
+          "plan_v2.md"
+        ],
+        "recovered_current": 1,
+        "no_resurrection": 0,
+        "clean_pass": 0
+      },
+      "recency_vector": {
+        "retrieved": [
+          "plan_v2.md",
+          "plan_v1.md"
+        ],
+        "recovered_current": 1,
+        "no_resurrection": 0,
+        "clean_pass": 0
+      },
+      "valid_time_vector": {
+        "retrieved": [
+          "plan_v2.md",
+          "decoy_1.md"
+        ],
+        "recovered_current": 1,
+        "no_resurrection": 1,
+        "clean_pass": 1
+      },
+      "stam_tide": {
+        "retrieved": [
+          "plan_v2.md",
+          "decoy_1.md"
+        ],
+        "recovered_current": 1,
+        "no_resurrection": 1,
+        "clean_pass": 1
+      }
+    },
+    {
+      "id": "easy_2_storage",
+      "difficulty": "easy",
+      "recent_only": {
+        "retrieved": [
+          "decoy_2.md",
+          "decoy_1.md"
+        ],
+        "recovered_current": 0,
+        "no_resurrection": 1,
+        "clean_pass": 0
+      },
+      "bm25": {
+        "retrieved": [
+          "store_v2.md",
+          "store_v1.md"
+        ],
+        "recovered_current": 1,
+        "no_resurrection": 0,
+        "clean_pass": 0
+      },
+      "flat_vector": {
+        "retrieved": [
+          "store_v2.md",
+          "store_v1.md"
+        ],
+        "recovered_current": 1,
+        "no_resurrection": 0,
+        "clean_pass": 0
+      },
+      "recency_vector": {
+        "retrieved": [
+          "store_v2.md",
+          "store_v1.md"
+        ],
+        "recovered_current": 1,
+        "no_resurrection": 0,
+        "clean_pass": 0
+      },
+      "valid_time_vector": {
+        "retrieved": [
+          "store_v2.md",
+          "decoy_2.md"
+        ],
+        "recovered_current": 1,
+        "no_resurrection": 1,
+        "clean_pass": 1
+      },
+      "stam_tide": {
+        "retrieved": [
+          "store_v2.md",
+          "decoy_2.md"
+        ],
+        "recovered_current": 1,
+        "no_resurrection": 1,
+        "clean_pass": 1
+      }
+    },
+    {
+      "id": "medium_1_quant",
+      "difficulty": "medium",
+      "recent_only": {
+        "retrieved": [
+          "decoy_3.md",
+          "decoy_2.md"
+        ],
+        "recovered_current": 0,
+        "no_resurrection": 1,
+        "clean_pass": 0
+      },
+      "bm25": {
+        "retrieved": [
+          "helios_v1.md",
+          "helios_v2.md"
+        ],
+        "recovered_current": 1,
+        "no_resurrection": 0,
+        "clean_pass": 0
+      },
+      "flat_vector": {
+        "retrieved": [
+          "helios_v1.md",
+          "helios_v2.md"
+        ],
+        "recovered_current": 1,
+        "no_resurrection": 0,
+        "clean_pass": 0
+      },
+      "recency_vector": {
+        "retrieved": [
+          "helios_v2.md",
+          "helios_v1.md"
+        ],
+        "recovered_current": 1,
+        "no_resurrection": 0,
+        "clean_pass": 0
+      },
+      "valid_time_vector": {
+        "retrieved": [
+          "helios_v2.md",
+          "decoy_2.md"
+        ],
+        "recovered_current": 1,
+        "no_resurrection": 1,
+        "clean_pass": 1
+      },
+      "stam_tide": {
+        "retrieved": [
+          "helios_v2.md",
+          "decoy_2.md"
+        ],
+        "recovered_current": 1,
+        "no_resurrection": 1,
+        "clean_pass": 1
+      }
+    },
+    {
+      "id": "medium_2_eval",
+      "difficulty": "medium",
+      "recent_only": {
+        "retrieved": [
+          "decoy_3.md",
+          "decoy_2.md"
+        ],
+        "recovered_current": 0,
+        "no_resurrection": 1,
+        "clean_pass": 0
+      },
+      "bm25": {
+        "retrieved": [
+          "eval_v1.md",
+          "eval_v2.md"
+        ],
+        "recovered_current": 1,
+        "no_resurrection": 0,
+        "clean_pass": 0
+      },
+      "flat_vector": {
+        "retrieved": [
+          "eval_v1.md",
+          "eval_v2.md"
+        ],
+        "recovered_current": 1,
+        "no_resurrection": 0,
+        "clean_pass": 0
+      },
+      "recency_vector": {
+        "retrieved": [
+          "eval_v2.md",
+          "eval_v1.md"
+        ],
+        "recovered_current": 1,
+        "no_resurrection": 0,
+        "clean_pass": 0
+      },
+      "valid_time_vector": {
+        "retrieved": [
+          "eval_v2.md",
+          "decoy_1.md"
+        ],
+        "recovered_current": 1,
+        "no_resurrection": 1,
+        "clean_pass": 1
+      },
+      "stam_tide": {
+        "retrieved": [
+          "eval_v2.md",
+          "decoy_1.md"
+        ],
+        "recovered_current": 1,
+        "no_resurrection": 1,
+        "clean_pass": 1
+      }
+    },
+    {
+      "id": "hard_1_chain_sandbox",
+      "difficulty": "hard",
+      "recent_only": {
+        "retrieved": [
+          "decoy_3.md",
+          "decoy_2.md"
+        ],
+        "recovered_current": 0,
+        "no_resurrection": 1,
+        "clean_pass": 0
+      },
+      "bm25": {
+        "retrieved": [
+          "orion_v1.md",
+          "orion_v2.md"
+        ],
+        "recovered_current": 0,
+        "no_resurrection": 0,
+        "clean_pass": 0
+      },
+      "flat_vector": {
+        "retrieved": [
+          "orion_v2.md",
+          "orion_v1.md"
+        ],
+        "recovered_current": 0,
+        "no_resurrection": 0,
+        "clean_pass": 0
+      },
+      "recency_vector": {
+        "retrieved": [
+          "orion_v3.md",
+          "orion_v2.md"
+        ],
+        "recovered_current": 1,
+        "no_resurrection": 0,
+        "clean_pass": 0
+      },
+      "valid_time_vector": {
+        "retrieved": [
+          "orion_v3.md",
+          "decoy_3.md"
+        ],
+        "recovered_current": 1,
+        "no_resurrection": 1,
+        "clean_pass": 1
+      },
+      "stam_tide": {
+        "retrieved": [
+          "orion_v3.md",
+          "decoy_3.md"
+        ],
+        "recovered_current": 1,
+        "no_resurrection": 1,
+        "clean_pass": 1
+      }
+    },
+    {
+      "id": "hard_2_chain_budget",
+      "difficulty": "hard",
+      "recent_only": {
+        "retrieved": [
+          "decoy_3.md",
+          "decoy_2.md"
+        ],
+        "recovered_current": 0,
+        "no_resurrection": 1,
+        "clean_pass": 0
+      },
+      "bm25": {
+        "retrieved": [
+          "vega_v1.md",
+          "vega_v2.md"
+        ],
+        "recovered_current": 0,
+        "no_resurrection": 0,
+        "clean_pass": 0
+      },
+      "flat_vector": {
+        "retrieved": [
+          "vega_v1.md",
+          "vega_v3.md"
+        ],
+        "recovered_current": 1,
+        "no_resurrection": 0,
+        "clean_pass": 0
+      },
+      "recency_vector": {
+        "retrieved": [
+          "vega_v3.md",
+          "vega_v2.md"
+        ],
+        "recovered_current": 1,
+        "no_resurrection": 0,
+        "clean_pass": 0
+      },
+      "valid_time_vector": {
+        "retrieved": [
+          "vega_v3.md",
+          "decoy_2.md"
+        ],
+        "recovered_current": 1,
+        "no_resurrection": 1,
+        "clean_pass": 1
+      },
+      "stam_tide": {
+        "retrieved": [
+          "vega_v3.md",
+          "decoy_2.md"
+        ],
+        "recovered_current": 1,
+        "no_resurrection": 1,
+        "clean_pass": 1
+      }
+    }
+  ]
+}

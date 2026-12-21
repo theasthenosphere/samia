@@ -1,0 +1,20 @@
+{
+  "uncleaned_valid_time_filtered_vector": {
+    "current_query_hits": [
+      "plan_v1.md",
+      "plan_v2.md"
+    ],
+    "resurrected_old_plan_v1": true
+  },
+  "stam_tide_maintained": {
+    "current_query_hits": [
+      "plan_v2.md"
+    ],
+    "resurrected_old_plan_v1": false,
+    "cites_supersedes": "plan_v1.md",
+    "historical_query_2026_12_05": [
+      "plan_v1.md"
+    ],
+    "preserved_v1_for_history": true
+  }
+}
