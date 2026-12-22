@@ -877,7 +877,8 @@ def memory_correct_node(
 
 def memory_restore_node(memory_dir: Path, node_id: str,
                         db_dir: str | None = None,
-                        rollback_date: str | None = None) -> dict[str, Any]:
+                        rollback_date: str | None = None,
+                        archive_version: int | None = None) -> dict[str, Any]:
     """Un-forget a superseded node from its archive (R4 — over ia.restore_node).
 
     What: thin wrapper over ia.restore_node — recreates nodes/<id>.md from
@@ -892,7 +893,8 @@ def memory_restore_node(memory_dir: Path, node_id: str,
     """
     from .. import ia as _ia
     return _ia.restore_node(memory_dir, node_id, db_dir=db_dir,
-                            rollback_date=rollback_date)
+                            rollback_date=rollback_date,
+                            archive_version=archive_version)
 
 
 # --------------------------------------------------------------------------

@@ -721,7 +721,12 @@ def _collect_lineage_records(memory_dir: Path) -> dict[str, dict[str, Any]]:
                 stem = ap.name[: -len(suffix)]
                 fname = Path(orig_file).name if orig_file else f"{stem}.md"
                 if fname in records:
-                    continue
+                    prev = records[fname]
+                    # keep live record; among multiple archive segments choose latest.
+                    if prev.get("status") == "live":
+                        continue
+                    if str(rec.get("halt_ts") or "") <= str(prev.get("halt_ts") or ""):
+                        continue
                 fm = dict(rec.get("frontmatter_at_halt") or {})
                 sup_by = rec.get("superseded_by")
                 if sup_by and not str(sup_by).endswith(".md"):

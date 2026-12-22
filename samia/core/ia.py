@@ -630,10 +630,38 @@ def _archive_superseded(memory_dir: Path, node: str, reason: str,
     fm, order = (parsed if parsed is not None else ({}, []))
     node_id = str(fm.get("address", name))
     archive.mkdir(parents=True, exist_ok=True)
+    # Immutable version history: never overwrite an earlier retirement record for
+    # this node. Move the existing canonical latest record to a numbered history
+    # file before writing the new canonical latest record.
+    canonical = archive / f"{name}.superseded.json"
+    hist_versions: list[int] = []
+    for p in archive.glob(f"{name}.*.superseded.json"):
+        mid = p.name[len(name) + 1:-len(".superseded.json")]
+        if mid.isdigit():
+            hist_versions.append(int(mid))
+    max_hist = max(hist_versions) if hist_versions else 0
+    if canonical.exists():
+        old_v = None
+        try:
+            old_rec = json.loads(canonical.read_text(encoding="utf-8"))
+            if isinstance(old_rec.get("archive_version"), int):
+                old_v = old_rec["archive_version"]
+        except Exception:
+            old_v = None
+        if old_v is None:
+            old_v = max_hist + 1 if max_hist else 1
+        while (archive / f"{name}.{old_v}.superseded.json").exists():
+            old_v += 1
+        canonical.rename(archive / f"{name}.{old_v}.superseded.json")
+        max_hist = max(max_hist, old_v)
+    version = max_hist + 1
+    while (archive / f"{name}.{version}.superseded.json").exists():
+        version += 1
     rec = {
         "node_id": node_id,
         "original_file": f"nodes/{name}.md",
         "original_name": name,
+        "archive_version": version,
         "halt_ts": _now_iso(),
         "restore_ts": None,
         "frontmatter_at_halt": fm,
@@ -645,9 +673,11 @@ def _archive_superseded(memory_dir: Path, node: str, reason: str,
         "superseded_by": superseded_by,
         "graph_snapshot": _snapshot_graph_state(memory_dir, f"{name}.md", db_dir),
     }
-    # Keyed by file stem (the node id callers pass) so restore_node finds it directly.
-    (archive / f"{name}.superseded.json").write_text(
-        json.dumps(rec, indent=2) + "\n", encoding="utf-8")
+    # Keyed by file stem (the node id callers pass) so restore_node finds the
+    # latest period directly; older periods remain as <name>.<version>.superseded.json.
+    tmp = canonical.with_name(f".{canonical.name}.tmp.{os.getpid()}")
+    tmp.write_text(json.dumps(rec, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, canonical)
     node_path.unlink()
     return rec
 
@@ -925,7 +955,8 @@ def _restore_graph_state(memory_dir: Path, rec: dict,
 
 def restore_node(memory_dir: Path, node_id: str,
                  db_dir: Optional[str] = None,
-                 rollback_date: Optional[str] = None) -> dict:
+                 rollback_date: Optional[str] = None,
+                 archive_version: Optional[int] = None) -> dict:
     """FEAT-2026-06-07 P3a — un-forget a superseded node from its archive.
 
     Default restore is RECORD PRESERVATION: recreates the node with its closed
@@ -940,15 +971,43 @@ def restore_node(memory_dir: Path, node_id: str,
     """
     archive = memory_dir / "archive"
     nodes = memory_dir / "nodes"
-    fp = archive / f"{node_id}.superseded.json"
-    if not fp.exists():
-        # Tolerate a passed .md suffix or an address-keyed lookup.
-        stem = node_id[:-3] if node_id.endswith(".md") else node_id
-        fp = archive / f"{stem}.superseded.json"
+    stem = node_id[:-3] if node_id.endswith(".md") else node_id
+    canonical = archive / f"{stem}.superseded.json"
+    fp = None
+    if archive_version is not None:
+        try:
+            want_v = int(archive_version)
+        except (TypeError, ValueError):
+            return {"restored": False, "node": node_id,
+                    "error": f"invalid archive_version: {archive_version!r}"}
+        if canonical.exists():
+            try:
+                crec = json.loads(canonical.read_text(encoding="utf-8"))
+                if int(crec.get("archive_version", -1)) == want_v:
+                    fp = canonical
+            except Exception:
+                pass
+        if fp is None:
+            hp = archive / f"{stem}.{want_v}.superseded.json"
+            if hp.exists():
+                fp = hp
+        if fp is None:
+            return {"restored": False, "node": node_id,
+                    "error": f"no superseded archive version {want_v} for {node_id}"}
+    else:
+        fp = canonical
         if not fp.exists():
             cands = list(archive.glob(f"*{stem}*.superseded.json"))
             if len(cands) == 1:
                 fp = cands[0]
+            elif len(cands) > 1:
+                def _vkey(p: Path):
+                    try:
+                        return int(json.loads(
+                            p.read_text(encoding="utf-8")).get("archive_version", 0))
+                    except Exception:
+                        return 0
+                fp = max(cands, key=_vkey)
             else:
                 return {"restored": False, "node": node_id,
                         "error": f"no unique superseded archive for {node_id}"}

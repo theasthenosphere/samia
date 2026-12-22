@@ -267,6 +267,58 @@ class TestRestoreNode(unittest.TestCase):
             again = ia.restore_node(md, "B")
             self.assertFalse(again["restored"])  # already restored
 
+    def test_repeated_retirement_preserves_all_historical_intervals(self):
+        import datetime as _dt
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as edb:
+            md = Path(tmp) / "memory"
+            (md / "nodes").mkdir(parents=True)
+            (md / "archive").mkdir()
+            (md / "chains").mkdir()
+            (md / "biomimetic").mkdir()
+            (md / "nodes" / "alpha.md").write_text(
+                "---\nname: alpha\nvalid_from: 2026-09-01\nvalid_to: null\n"
+                "confidence: 0.8\n---\nHost=A.\n", encoding="utf-8")
+            temporal.set_valid(md, "alpha.md", None, "2026-10-01")
+            ia.forget_node(md, "alpha", reason="supersede", db_dir=edb,
+                           superseded_by="beta.md",
+                           restore_text="---\nname: alpha\nvalid_from: 2026-09-01\n"
+                                        "valid_to: null\nconfidence: 0.8\n---\nHost=A.\n")
+            # Explicit rollback Oct15, then retire again Dec1.
+            self.assertTrue(ia.restore_node(md, "alpha", db_dir=edb,
+                                            rollback_date="2026-11-01")["restored"])
+            original2 = (md / "nodes" / "alpha.md").read_text(encoding="utf-8")
+            temporal.set_valid(md, "alpha.md", None, "2026-12-01")
+            ia.forget_node(md, "alpha", reason="supersede", db_dir=edb,
+                           superseded_by="gamma.md", restore_text=original2)
+            names = sorted(p.name for p in (md / "archive").glob(
+                "alpha*.superseded.json"))
+            self.assertEqual(names, ["alpha.1.superseded.json",
+                                     "alpha.superseded.json"])
+            self.assertEqual(
+                (md / "archive" / "alpha.1.superseded.json").exists(), True)
+            # September history still answers from version 1; Nov from version 2.
+            sep = temporal.query(md, at=_dt.date(2026, 9, 15), since=None,
+                                 range_pair=None, semantic=None, top_k=10,
+                                 include_superseded=True)
+            sep_nodes = {h["node"] for h in sep if "node" in h}
+            self.assertIn("alpha.md", sep_nodes)
+            nov = temporal.query(md, at=_dt.date(2026, 11, 15), since=None,
+                                 range_pair=None, semantic=None, top_k=10,
+                                 include_superseded=True)
+            nov_nodes = {h["node"] for h in nov if "node" in h}
+            self.assertIn("alpha.md", nov_nodes)
+            # Exact version restoration remains possible per version.
+            older = json.loads(
+                (md / "archive" / "alpha.1.superseded.json").read_text())
+            self.assertEqual(older["archive_version"], 1)
+            self.assertEqual(older["frontmatter_at_halt"]["valid_to"],
+                             "2026-10-01")
+            latest = json.loads(
+                (md / "archive" / "alpha.superseded.json").read_text())
+            self.assertEqual(latest["archive_version"], 2)
+            self.assertEqual(latest["frontmatter_at_halt"]["valid_to"],
+                             "2026-12-01")
+
     def test_restore_missing_archive_errors_soft(self):
         with tempfile.TemporaryDirectory() as tmp:
             md = _mem(tmp)

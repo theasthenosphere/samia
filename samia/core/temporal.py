@@ -357,11 +357,18 @@ def query(memory_dir: Path, at, since, range_pair,
     #     when semantic is given) so point-in-time queries answer "what was true back then".
     if include_superseded:
         q_tokens = [t for t in re.findall(r"[a-z0-9_]+", (semantic or "").lower()) if len(t) >= 2]
-        live_node_names = {e.get("node") for e in out if e.get("node")}
+        live_entries = [e for e in out if e.get("node")]
         sup_hits: list[tuple[int, dict]] = []
         for rec in _load_superseded_entries(memory_dir):
-            if rec["node"] in live_node_names:
-                continue  # live restored copy already answered for this name/window
+            # Deduplicate only when the SAME node + SAME interval is already
+            # answered by a live (restored) copy; disjoint historical periods
+            # must remain independently queryable.
+            rvf, rvt = iso(rec["vf"]), iso(rec["vt"])
+            if any(e.get("node") == rec["node"]
+                   and e.get("valid_from") == rvf
+                   and e.get("valid_to") == rvt
+                   for e in live_entries):
+                continue
             if not _interval_matches(at, since, range_pair, rec["vf"], rec["vt"]):
                 continue
             lex_score = 0

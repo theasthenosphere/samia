@@ -406,13 +406,16 @@ def memory_dismiss_supersession(old_id: str,
 
 @mcp.tool()
 def memory_restore_node(node_id: str,
-                        rollback_date: str | None = None) -> dict[str, Any]:
+                        rollback_date: str | None = None,
+                        archive_version: int | None = None) -> dict[str, Any]:
     """Un-forget a superseded node from its archive: recreate nodes/<id>.md
     with its preserved closed validity and graph edges, un-tombstone its vector
     entry, log a restore event. Pass an explicit rollback_date to create a new
-    effective validity interval starting on that approved date."""
+    effective validity interval starting on that approved date, or
+    archive_version to select a specific historical retirement period."""
     return _mcps.memory_restore_node(MEMORY_DIR, node_id,
-                                     rollback_date=rollback_date)
+                                     rollback_date=rollback_date,
+                                     archive_version=archive_version)
 
 
 # ---------------------------------------------------------------------------
