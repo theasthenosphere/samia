@@ -21,7 +21,7 @@ Every call routes through the installed ``samia`` package, exercised exactly the
 package's own Hebbian pipeline runs:
 
 1. **Store** the chain + distractor + noise atoms as ``type: semantic`` nodes via the
-   benchmark's ``SamiaAdapter`` (the same write path A1 uses) into an isolated temp root.
+   benchmark's ``StamTideAdapter`` (the same write path A1 uses) into an isolated temp root.
 2. **Seed** the chain: for each adjacent ``(u, v)`` edge, call
    ``samia.core.bio.hebbian.hebbian_record(root, [u, v], source="genuine")`` once per
    co-activation (``coactivations_per_edge`` from the dataset), then run
@@ -87,7 +87,7 @@ _BENCH_ROOT = Path(__file__).resolve().parents[1]
 if str(_BENCH_ROOT) not in sys.path:
     sys.path.insert(0, str(_BENCH_ROOT))
 
-from adapters import MemoryItem, SamiaAdapter  # noqa: E402
+from adapters import MemoryItem, StamTideAdapter  # noqa: E402
 
 # Real STAM/TIDE surfaces (installed package). Imported at module load so a missing/renamed
 # function fails loudly rather than being silently worked around.
@@ -223,12 +223,12 @@ def _reciprocal_rank(ranking: list[str], gold_id: str) -> float:
 # Task runner
 # --------------------------------------------------------------------------------------
 
-def run(adapter: SamiaAdapter | None = None) -> dict:
+def run(adapter: StamTideAdapter | None = None) -> dict:
     """Run A6 end to end against STAM/TIDE and return a JSON-able result dict.
 
     Stores the corpus, seeds the chains via the real Hebbian pipeline, walks from each head
     via ``successor.need_vector``, and scores multi-hop recall@k + MRR programmatically. If
-    no adapter is passed, a fresh isolated ``SamiaAdapter`` is created and cleaned up.
+    no adapter is passed, a fresh isolated ``StamTideAdapter`` is created and cleaned up.
     """
     dataset = _load_dataset()
     items = dataset["items"]
@@ -245,7 +245,7 @@ def run(adapter: SamiaAdapter | None = None) -> dict:
 
     owns_adapter = adapter is None
     if owns_adapter:
-        adapter = SamiaAdapter()
+        adapter = StamTideAdapter()
     try:
         adapter.reset()
         # Store every atom (chain + noise) as a type:semantic node via the real write path.

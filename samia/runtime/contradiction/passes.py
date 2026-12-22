@@ -85,18 +85,29 @@ def _node_field(memory_dir: Path, node_id: str, key: str) -> Any:
 
 
 def _pick_superseded(memory_dir: Path, a_id: str, b_id: str) -> tuple[str, str]:
-    """Pick (loser, winner) for a confirmed contradiction by the proposal's rule.
+    """Pick (loser, winner) for a confirmed contradiction.
 
-    What: the loser is the OLDER (earlier valid_from) / LOWER-confidence claim;
-          the survivor is the newer / higher-confidence one. Ties fall back to a
-          stable id order so the choice is deterministic.
-    Why:  the proposal directs auto-supersede to retire "the older/lower-
-          confidence claim" — a newer, contradictory belief supersedes the stale
-          one. Always reversible (restore_node), so the conservative tie-break is
-          safe.
+    What: valid-time ordering wins first — a later valid_from is the newer
+          event-time state. Only when valid_from is the same (a genuine dispute
+          about the same event window) does confidence rank the pair. Exact
+          ties (same date + same/missing confidence) are left for the caller's
+          temporal-defer guard rather than resolved by filename order.
+    Why:  an older high-confidence claim must not remain current after a real
+          world change; confidence is only a tie-breaker for competing claims
+          about the same time.
     """
-    # LoserRule — What: rank the pair by confidence first, then valid_from age, then a
-    #     stable id tie-break; the lower-confidence / older / lexically-smaller id loses.
+    vf_a = _node_field(memory_dir, a_id, "valid_from")
+    vf_b = _node_field(memory_dir, b_id, "valid_from")
+    try:
+        from samia.core import temporal as _temporal
+        da = _temporal.parse_date(str(vf_a)) if vf_a is not None else None
+        db = _temporal.parse_date(str(vf_b)) if vf_b is not None else None
+    except Exception:
+        da = db = None
+    if da is not None and db is not None and da != db:
+        return (a_id, b_id) if da < db else (b_id, a_id)
+    if da is None and db is None and isinstance(vf_a, str) and isinstance(vf_b, str) and vf_a != vf_b:
+        return (a_id, b_id) if vf_a < vf_b else (b_id, a_id)
     conf_a = _node_field(memory_dir, a_id, "confidence")
     conf_b = _node_field(memory_dir, b_id, "confidence")
     try:
@@ -104,15 +115,50 @@ def _pick_superseded(memory_dir: Path, a_id: str, b_id: str) -> tuple[str, str]:
             return (a_id, b_id) if float(conf_a) < float(conf_b) else (b_id, a_id)
     except (TypeError, ValueError):
         pass
-    vf_a = _node_field(memory_dir, a_id, "valid_from")
-    vf_b = _node_field(memory_dir, b_id, "valid_from")
-    if isinstance(vf_a, str) and isinstance(vf_b, str) and vf_a != vf_b:
-        return (a_id, b_id) if vf_a < vf_b else (b_id, a_id)
-    # Deterministic fallback: the lexically-greater id is treated as "newer".
+    # Deterministic fallback for direct callers; passive_sweep defers true ties
+    # via _temporal_defer_reason before acting on this pair.
     return (a_id, b_id) if a_id < b_id else (b_id, a_id)
-    # LoserRule — Why: a newer/higher-confidence belief supersedes the stale one (the
-    #     proposal's rule); the cascading fallbacks guarantee a DETERMINISTIC pick even
-    #     when fields are missing/equal, and every supersede is reversible so it is safe.
+
+
+def _temporal_defer_reason(memory_dir: Path, loser: str, winner: str) -> Optional[str]:
+    """Return a reason to defer auto-supersede, or None when retirement is safe.
+
+    What: parse both nodes' validity intervals + confidence. Defer when the
+          pair's intervals are disjoint (winner only starts at/after the loser's
+          already-closed valid_to), or when valid_from + confidence are tied
+          (no semantic ordering basis).
+    Why:  an already-closed historical interval must not be extended/retired
+          by a later contradictory verdict, and an exact event-time/confidence
+          tie is unresolved conflict — do not pick an arbitrary lexical winner.
+    """
+    def _date_field(node: str, key: str):
+        try:
+            from samia.core import temporal as _temporal
+            return _temporal.parse_date(str(_node_field(memory_dir, node, key) or ""))
+        except Exception:
+            return None
+
+    def _conf(node: str):
+        raw = _node_field(memory_dir, node, "confidence")
+        try:
+            return float(raw) if raw is not None else None
+        except (TypeError, ValueError):
+            return None
+
+    loser_vf = _date_field(loser, "valid_from")
+    loser_vt = _date_field(loser, "valid_to")
+    winner_vf = _date_field(winner, "valid_from")
+    if loser_vt is not None and winner_vf is not None and winner_vf >= loser_vt:
+        return "disjoint-intervals"
+    ca, cb = _conf(loser), _conf(winner)
+    same_date = ((loser_vf is None and winner_vf is None)
+                 or (loser_vf is not None and winner_vf is not None
+                     and loser_vf == winner_vf))
+    same_conf = ((ca is None and cb is None)
+                 or (ca is not None and cb is not None and ca == cb))
+    if same_date and same_conf:
+        return "unresolved-temporal-tie"
+    return None
 
 
 def _salience_guards_supersede(memory_dir: Path, loser: str) -> bool:
@@ -317,28 +363,39 @@ def passive_sweep(memory_dir: Path,
                 jv = next((v for v in verdicts
                            if str(v.get("existing_claim_id", "")).rstrip(".md")
                            == cand_stem), None)
-                # P3 SALIENCE GUARD (D6 effect iii / Q5a): do NOT auto-supersede a
-                # DISTINCT high-salience loser — surface it for operator review
-                # instead (record a guarded candidate, never auto-remove). The
-                # guard is about distinct high-salience claims; the contradiction
-                # pair is distinct by construction (X vs not-X), so is_duplicate
-                # stays False.
-                if _salience_guards_supersede(mem, loser):
+                defer_reason = _temporal_defer_reason(mem, loser, winner)
+                if defer_reason:
                     _pkg.record_supersession_candidate(
                         mem, loser, winner, cosine=float(c.get("score", 0.0)),
                         jaccard=c.get("jaccard"), mode="passive", judge=jv,
-                        status="surfaced-salience")
-                    guarded += 1
+                        status=defer_reason)
+                    recorded += 1
                     continue
+                # Capture pre-close text so a later restore reopens the original
+                # validity interval (archived history keeps the closed snapshot).
+                loser_path = mem / "nodes" / f"{loser}.md"
+                restore_text = None
+                if loser_path.exists():
+                    try:
+                        restore_text = loser_path.read_text(encoding="utf-8")
+                    except Exception:
+                        restore_text = None
                 try:
                     from samia.core import temporal as _temporal
-                    _temporal.set_valid(mem, f"{loser}.md", None, today)
+                    close_date = _temporal.successor_close_date(
+                        mem, loser, winner, fallback=today)
+                except Exception:
+                    close_date = today
+                try:
+                    from samia.core import temporal as _temporal
+                    _temporal.set_valid(mem, f"{loser}.md", None, close_date)
                 except Exception:
                     pass  # best-effort close; the archive preserves the body.
                 try:
                     from samia.core import ia as _ia
                     _ia.forget_node(mem, f"{loser}.md", reason="supersede",
-                                    superseded_by=f"{winner}.md")
+                                    superseded_by=f"{winner}.md",
+                                    restore_text=restore_text)
                 except Exception as exc:
                     _cfg._log.warning("contradiction: passive supersede failed %s: %s",
                                       loser, exc)

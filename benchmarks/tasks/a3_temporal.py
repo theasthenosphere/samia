@@ -23,7 +23,7 @@ STAM/TIDE surface exercised (grounded in the INSTALLED package, not invented):
   whose ``[valid_from, valid_to]`` interval contains the ``at`` point (open ``valid_to`` =
   still valid), optionally pre-narrowed by the MiniLM semantic index. This is the real
   "as of date D" capability.
-* The benchmark ``SamiaAdapter`` (over the installed package) writes the dated atom nodes,
+* The benchmark ``StamTideAdapter`` (over the installed package) writes the dated atom nodes,
   builds the real MiniLM index, and isolates everything to a temp memory root.
 
 HONEST capability boundary (reported, not hidden): ``temporal.query`` returns interval
@@ -59,7 +59,7 @@ _BENCH_ROOT = Path(__file__).resolve().parent.parent
 if str(_BENCH_ROOT) not in sys.path:
     sys.path.insert(0, str(_BENCH_ROOT))
 
-from adapters import MemoryItem, SamiaAdapter  # noqa: E402
+from adapters import MemoryItem, StamTideAdapter  # noqa: E402
 
 AXIS = "a3_temporal"
 DATA_DIR = _BENCH_ROOT / "data" / "a3_temporal"
@@ -109,7 +109,7 @@ def _items_to_memory(items: list[dict]) -> list[MemoryItem]:
 _RELEVANCE_BAND = 0.6
 
 
-def _temporal_candidates(adapter: SamiaAdapter, query_text: str, at: _dt.date | None,
+def _temporal_candidates(adapter: StamTideAdapter, query_text: str, at: _dt.date | None,
                          top_k: int) -> list[dict]:
     """Time-valid, relevance-scored candidate facts from the real STAM/TIDE temporal surface.
 
@@ -200,7 +200,7 @@ def _recall_at_k(ranking: list[str], gold: str, k: int) -> int:
     return 1 if gold in ranking[:k] else 0
 
 
-def score_temporal_recall(adapter: SamiaAdapter, dataset: dict) -> dict:
+def score_temporal_recall(adapter: StamTideAdapter, dataset: dict) -> dict:
     """Run every query through the time-aware ranking and score temporal-recall@k + MRR.
 
     For ``as_of`` queries: ``temporal.query(at=D)`` already drops not-yet-true facts; the
@@ -246,7 +246,7 @@ def score_temporal_recall(adapter: SamiaAdapter, dataset: dict) -> dict:
     return {"per_query": per_query, "by_kind": by_kind, "overall": overall}
 
 
-def score_ordering(adapter: SamiaAdapter, dataset: dict) -> dict:
+def score_ordering(adapter: StamTideAdapter, dataset: dict) -> dict:
     """Ordering accuracy: does STAM/TIDE's recovered dating reproduce each topic's chronology?
 
     For each topic we ask the time surface for the whole chain (no ``at`` filter, the
@@ -349,7 +349,7 @@ def build_judge_subset(dataset: dict, recall_result: dict) -> list[dict]:
 # axis entry point
 # --------------------------------------------------------------------------
 
-def run(adapter: SamiaAdapter | None = None, write_results: bool = True) -> dict:
+def run(adapter: StamTideAdapter | None = None, write_results: bool = True) -> dict:
     """Run the full A3 axis and return its result dict; optionally write results JSON.
 
     Deterministic and network-free at score time: fixed dataset, MiniLM by digest (autofetch
@@ -357,7 +357,7 @@ def run(adapter: SamiaAdapter | None = None, write_results: bool = True) -> dict
     """
     dataset = load_dataset()
     owns_adapter = adapter is None
-    adapter = adapter or SamiaAdapter()
+    adapter = adapter or StamTideAdapter()
     try:
         adapter.reset()
         adapter.store(_items_to_memory(dataset["items"]))

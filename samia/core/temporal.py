@@ -183,22 +183,24 @@ def load_node_event_time(p: Path):
     return vf, vt, name, body
 
 
-# interval_contains — What: is point `at` inside the node's [vf, vt] interval?
+# interval_contains — What: is point `at` inside the node's [vf, vt) interval?
 def interval_contains(at: _dt.date, vf, vt) -> bool:
     if vf and at < vf:
         return False
-    if vt and at > vt:
+    if vt and at >= vt:
         return False
     return True
 # interval_contains — Why: a falsy vf/vt is an OPEN end (unknown start / still valid),
 #     so each bound only constrains when present — an all-open node contains every date.
+#     valid_to is the EXCLUSIVE end of the validity interval, matching the reality-axis
+#     convention (`valid_to > as_of`) used by the canonical store and vector filters.
 
 
-# interval_overlaps — What: does [a, b] intersect the node's [vf, vt] interval?
+# interval_overlaps — What: does the query range [a, b] intersect the node's [vf, vt)?
 def interval_overlaps(a: _dt.date, b: _dt.date, vf, vt) -> bool:
     lo = vf or _dt.date.min
     hi = vt or _dt.date.max
-    return not (hi < a or lo > b)
+    return not (hi <= a or lo > b)
 # interval_overlaps — Why: open ends are widened to date.min/date.max so the standard
 #     "not (disjoint-left or disjoint-right)" test handles open intervals without a
 #     separate branch per None case.
@@ -209,10 +211,52 @@ def _interval_matches(at, since, range_pair, vf, vt) -> bool:
     if at is not None:
         keep = keep and interval_contains(at, vf, vt)
     if since is not None:
-        keep = keep and ((vt is None) or vt >= since)
+        keep = keep and ((vt is None) or vt > since)
     if range_pair is not None:
         keep = keep and interval_overlaps(range_pair[0], range_pair[1], vf, vt)
     return keep
+
+
+def successor_close_date(memory_dir: Path, loser: str, winner: str,
+                         fallback: str | None = None) -> str:
+    """Return the event-time close date for `loser`: when `winner` became valid.
+
+    What: read both nodes' frontmatter valid_from. When the winner's valid_from
+          parses and is not earlier than the loser's valid_from, use it as the
+          loser's valid_to (the exclusive upper bound of the loser interval).
+          If the winner has no usable valid_from, or it predates the loser,
+          fall back to `fallback` (the caller's reconciliation/today date).
+    Why: closing a retired claim on the reconciliation date leaves it reported
+          as valid between the successor's valid_from and today in historical
+          queries. The successor's event-time start is the boundary at which
+          the replacement claim became valid.
+    """
+    def _valid_bounds(node: str) -> tuple[_dt.date | None, _dt.date | None]:
+        fname = node if node.endswith(".md") else f"{node}.md"
+        p = _nodes_dir(memory_dir) / fname
+        if not p.exists():
+            return None, None
+        try:
+            fm_lines, _ = read_node(p)
+        except OSError:
+            return None, None
+        return (parse_date(fm_get(fm_lines, "valid_from")),
+                parse_date(fm_get(fm_lines, "valid_to")))
+
+    win_vf, _ = _valid_bounds(winner)
+    lose_vf, lose_vt = _valid_bounds(loser)
+    candidate: _dt.date | None = None
+    if win_vf is not None and (lose_vf is None or win_vf >= lose_vf):
+        candidate = win_vf
+    if candidate is None and fallback:
+        candidate = parse_date(fallback)
+    if candidate is None:
+        candidate = _dt.date.today()
+    # Never EXTEND an already-closed loser interval just because a later
+    # contradiction was reconciled: preserve the original event-time end.
+    if lose_vt is not None and candidate > lose_vt:
+        candidate = lose_vt
+    return iso(candidate)
 
 
 def _load_superseded_entries(memory_dir: Path) -> list[dict]:
@@ -227,6 +271,8 @@ def _load_superseded_entries(memory_dir: Path) -> list[dict]:
             rec = json.loads(p.read_text(encoding="utf-8"))
         except Exception:
             continue
+        if rec.get("restore_ts"):
+            continue  # restored node is live again; archive is no longer a retired claim
         fm = rec.get("frontmatter_at_halt")
         if not isinstance(fm, dict):
             fm = {}

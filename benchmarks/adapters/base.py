@@ -51,7 +51,7 @@ class MemoryItem:
         checks for in the recall ranking, so it must be unique within a store and known to
         the task before scoring. The adapter must make ``recall`` return *this exact id*
         for the matching memory — adapters that have their own internal node ids are
-        responsible for mapping back to it (see ``samia_adapter``).
+        responsible for mapping back to it (see ``stam_tide_adapter``).
     text:
         The memory content to ingest (the claim / fact / turn).
     valid_from:

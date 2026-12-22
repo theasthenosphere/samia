@@ -21,7 +21,7 @@ paraphrased query per fact; score whether the gold fact is in the recall top-k.
   adapter pins the MiniLM embedder cache-only (autofetch off). Same dataset + same installed
   package → same ranking → same score.
 
-Run standalone (exercises the INSTALLED ``samia`` via the SamiaAdapter):
+Run standalone (exercises the INSTALLED ``samia`` via the StamTideAdapter):
 
     python benchmarks/tasks/a1_retrieval.py            # default adapter = samia
 
@@ -180,8 +180,8 @@ def run(adapter: MemoryAdapter, data_dir: Path = DATA_DIR,
 def _build_adapter(name: str) -> MemoryAdapter:
     """Construct the named adapter. v1 ships only ``samia``."""
     if name == "samia":
-        from adapters import SamiaAdapter
-        return SamiaAdapter()
+        from adapters import StamTideAdapter
+        return StamTideAdapter()
     raise SystemExit(f"unknown adapter {name!r} (v1 ships: samia)")
 
 

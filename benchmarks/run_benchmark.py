@@ -8,7 +8,7 @@ emits an auditable run manifest. The numbers it writes are the inputs to ``REPOR
 
 Design rails enforced here (not just documented):
 
-* **Runs against the installed package** — every axis builds a ``SamiaAdapter`` which imports
+* **Runs against the installed package** — every axis builds a ``StamTideAdapter`` which imports
   ``samia`` from the active interpreter's site-packages (run this with the test venv's python
   so the installed build is exercised, never a dev tree).
 * **Determinism** — a single ``--seed`` is recorded and passed to the axes that draw on it;
@@ -49,7 +49,7 @@ _BENCH_ROOT = Path(__file__).resolve().parent
 if str(_BENCH_ROOT) not in sys.path:
     sys.path.insert(0, str(_BENCH_ROOT))
 
-from adapters import SamiaAdapter  # noqa: E402
+from adapters import StamTideAdapter  # noqa: E402
 
 RESULTS_DIR = _BENCH_ROOT / "results"
 
@@ -88,7 +88,7 @@ def _resolve_axes(spec: str | None) -> list[str]:
 
 def _shim_a1(seed: int, sizes: tuple[int, ...]) -> tuple[dict, list[dict], dict]:
     mod = importlib.import_module("tasks.a1_retrieval")
-    with SamiaAdapter() as adapter:
+    with StamTideAdapter() as adapter:
         summary = mod.run(adapter)
     raw_path = _BENCH_ROOT / "results" / "raw_a1_retrieval.jsonl"
     rows = _read_jsonl(raw_path)
@@ -151,7 +151,7 @@ def _shim_a4(seed: int, sizes: tuple[int, ...]) -> tuple[dict, list[dict], dict]
 
 def _shim_a5(seed: int, sizes: tuple[int, ...]) -> tuple[dict, list[dict], dict]:
     mod = importlib.import_module("tasks.a5_consolidation")
-    with SamiaAdapter() as adapter:
+    with StamTideAdapter() as adapter:
         result = mod.run(adapter)
     rows: list[dict] = []
     for phase in ("before", "after"):

@@ -48,7 +48,7 @@ _BENCH_ROOT = Path(__file__).resolve().parent.parent
 if str(_BENCH_ROOT) not in sys.path:
     sys.path.insert(0, str(_BENCH_ROOT))
 
-from adapters import MemoryItem, SamiaAdapter  # noqa: E402
+from adapters import MemoryItem, StamTideAdapter  # noqa: E402
 import score as _score  # noqa: E402
 
 AXIS = "a5_consolidation"
@@ -105,7 +105,7 @@ def _items_from_dataset(dataset: dict) -> list[MemoryItem]:
     return out
 
 
-def _recall_phase(adapter: SamiaAdapter, probes: list[dict], k: int) -> list[dict]:
+def _recall_phase(adapter: StamTideAdapter, probes: list[dict], k: int) -> list[dict]:
     """Recall every probe at depth ``k`` and pair each ranking with its gold id.
 
     Returns a list of per-probe records (probe text, gold id, kind, cluster, ranking) — the
@@ -136,7 +136,7 @@ def _score_phase(records: list[dict], k_values: list[int]) -> dict:
     }
 
 
-def run(adapter: SamiaAdapter | None = None) -> dict:
+def run(adapter: StamTideAdapter | None = None) -> dict:
     """Run A5 end to end and return the result dict (scores + raw + honest caveat).
 
     Drives the consolidation cycle through the real ``consolidate()`` API and measures
@@ -152,7 +152,7 @@ def run(adapter: SamiaAdapter | None = None) -> dict:
     items = _items_from_dataset(dataset)
 
     own_adapter = adapter is None
-    adapter = adapter or SamiaAdapter()
+    adapter = adapter or StamTideAdapter()
     try:
         adapter.reset()
         stored = adapter.store(items)

@@ -34,7 +34,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from samia.core import ia, vector, web_store
+from samia.core import ia, vector, web_store, chain, temporal
 from samia.runtime import contradiction
 
 
@@ -145,6 +145,9 @@ class TestRestoreNode(unittest.TestCase):
             md = _mem(tmp)
             original = (md / "nodes" / "B.md").read_text(encoding="utf-8")
             vector._save_manifest(md, {"entries": {"A.md": {"row": 0}, "B.md": {"row": 1}}})
+            conn = web_store.connect(db_dir=edb)
+            web_store.upsert_edge(conn, "A.md", "B.md", 0.9)
+            conn.commit(); conn.close()
 
             ia.forget_node(md, "B", reason="contradiction",
                            db_dir=edb, superseded_by="new.md")
@@ -158,6 +161,15 @@ class TestRestoreNode(unittest.TestCase):
             # vector entry un-tombstoned -> recall re-admits it.
             self.assertNotIn(
                 "tombstoned", vector._load_manifest(md)["entries"]["B.md"])
+            # archived original graph edge restored.
+            w = json.loads((md / "biomimetic" / "edge_weights.json").read_text())
+            self.assertIn("A.md::B.md", w)
+            c2 = sqlite3.connect(web_store._db_path(edb))
+            restored_rows = c2.execute(
+                "SELECT count(*) FROM edges WHERE src_node='A.md' AND dst_node='B.md'"
+            ).fetchone()[0]
+            c2.close()
+            self.assertEqual(restored_rows, 1)
             # restore_ts stamped on the archive, restore event + log written.
             arc = json.loads((md / "archive" / "B.superseded.json").read_text())
             self.assertIsNotNone(arc["restore_ts"])
@@ -165,6 +177,35 @@ class TestRestoreNode(unittest.TestCase):
             self.assertTrue(any(json.loads(e)["event"] == "restore" for e in events))
             fl = (md / "biomimetic" / "forgotten_log.jsonl").read_text().splitlines()
             self.assertTrue(any(json.loads(line)["reason"] == "restore" for line in fl))
+
+    def test_restore_reopens_validity_and_restores_chain_membership(self):
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as edb:
+            md = _mem(tmp)
+            original = (md / "nodes" / "B.md").read_text(encoding="utf-8")
+            chain.save_chain(md / "chains", "c1", {
+                "name": "c1",
+                "members": [
+                    {"file": "nodes/A.md", "addr": "A-1"},
+                    {"file": "nodes/B.md", "addr": "B-1"},
+                ],
+                "edges": [{"from": "A-1", "to": "B-1", "label": "follows",
+                           "valid_from": "2026-01-01", "valid_to": None,
+                           "confidence": 1.0}],
+            })
+            temporal.set_valid(md, "B.md", None, "2026-03-01")
+            ia.forget_node(md, "B", reason="supersede", db_dir=edb,
+                           superseded_by="new.md", restore_text=original)
+            arc = json.loads((md / "archive" / "B.superseded.json").read_text())
+            self.assertEqual(arc["frontmatter_at_halt"]["valid_to"], "2026-03-01")
+            self.assertTrue(ia.restore_node(md, "B", db_dir=edb)["restored"])
+            self.assertEqual(
+                (md / "nodes" / "B.md").read_text(encoding="utf-8"), original)
+            self.assertIn(temporal.show(md, "B.md")["valid_to"], ("null", None))
+            cdata = chain.load_chain(md / "chains", "c1")
+            self.assertTrue(any(m.get("addr") == "B-1"
+                                for m in cdata.get("members", [])))
+            self.assertTrue(any(e.get("to") == "B-1"
+                                for e in cdata.get("edges", [])))
 
     def test_restore_idempotent_after_first(self):
         with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as edb:
@@ -194,6 +235,37 @@ class TestSelfHealing(unittest.TestCase):
                 "---\nname: claim_subject\naddress: R\n---\nclaim re-asserted\n",
                 encoding="utf-8")
             rep = ia.detect_wrong_deletion(md, "reassert")
+            self.assertIn("B", rep["restored"])
+            self.assertTrue((md / "nodes" / "B.md").exists())
+
+    def test_same_subject_reaffirming_newer_claim_does_not_restore_old(self):
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as edb:
+            md = _mem(tmp)
+            (md / "nodes" / "new.md").write_text(
+                "---\nname: claim_subject\naddress: N\n---\nnew correct fact\n",
+                encoding="utf-8")
+            ia.forget_node(md, "B", reason="contradiction",
+                           db_dir=edb, superseded_by="new.md")
+            # same subject as archived B, but this write reaffirms the newer claim.
+            (md / "nodes" / "gamma.md").write_text(
+                "---\nname: claim_subject\naddress: G\n---\nnew correct fact plus backup\n",
+                encoding="utf-8")
+            rep = ia.detect_wrong_deletion(md, "gamma")
+            self.assertEqual(rep["restored"], [])
+            self.assertFalse((md / "nodes" / "B.md").exists())
+
+    def test_same_subject_reasserting_old_claim_restores(self):
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as edb:
+            md = _mem(tmp)
+            (md / "nodes" / "new.md").write_text(
+                "---\nname: claim_subject\naddress: N\n---\nnew correct fact\n",
+                encoding="utf-8")
+            ia.forget_node(md, "B", reason="contradiction",
+                           db_dir=edb, superseded_by="new.md")
+            (md / "nodes" / "gamma.md").write_text(
+                "---\nname: claim_subject\naddress: G\n---\nB asserts the old fact\n",
+                encoding="utf-8")
+            rep = ia.detect_wrong_deletion(md, "gamma")
             self.assertIn("B", rep["restored"])
             self.assertTrue((md / "nodes" / "B.md").exists())
 

@@ -1,4 +1,4 @@
-"""SamiaAdapter — the MemoryAdapter implementation backed by the INSTALLED samia package.
+"""StamTideAdapter — the MemoryAdapter implementation backed by the INSTALLED samia package.
 
 This is the first (v1, only) adapter. It exercises STAM/TIDE the way the system's own tests
 do: it plants ``type: semantic`` atom nodes under a memory root, builds the real MiniLM
@@ -79,7 +79,7 @@ def _atom_node_text(item: MemoryItem) -> str:
     return fm + body + "\n"
 
 
-class SamiaAdapter(MemoryAdapter):
+class StamTideAdapter(MemoryAdapter):
     """MemoryAdapter over the installed ``samia`` package, isolated to a temp memory root.
 
     Each instance owns a private temp directory used as ``ASTHENOS_MEMORY_DIR`` for the
@@ -236,8 +236,8 @@ class SamiaAdapter(MemoryAdapter):
         if self._owns_root:
             shutil.rmtree(self._root, ignore_errors=True)
 
-    # context-manager sugar so a task can `with SamiaAdapter() as a:` and auto-clean.
-    def __enter__(self) -> "SamiaAdapter":
+    # context-manager sugar so a task can `with StamTideAdapter() as a:` and auto-clean.
+    def __enter__(self) -> "StamTideAdapter":
         return self
 
     def __exit__(self, *exc) -> None:

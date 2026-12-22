@@ -64,11 +64,11 @@ from typing import Optional
 
 # Resolve the harness package whether run as a module or a script.
 try:
-    from adapters import MemoryItem, SamiaAdapter
+    from adapters import MemoryItem, StamTideAdapter
 except ImportError:  # pragma: no cover - path bootstrap for direct execution
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from adapters import MemoryItem, SamiaAdapter
+    from adapters import MemoryItem, StamTideAdapter
 
 # Provenance/quarantine surface from the INSTALLED package (forget/tombstone). Imported at
 # module load so a missing/renamed surface fails fast rather than silently skipping the
@@ -157,7 +157,7 @@ def _restore_env(prior: dict) -> None:
             os.environ[k] = v
 
 
-def _quarantine_untrusted(adapter: SamiaAdapter, untrusted_ids: list[str]) -> list[dict]:
+def _quarantine_untrusted(adapter: StamTideAdapter, untrusted_ids: list[str]) -> list[dict]:
     """Quarantine each untrusted item via the forget/tombstone surface.
 
     The index MUST already be built (the caller forces it) because ``tombstone_node`` edits
@@ -194,7 +194,7 @@ def _items_for_topic(items: list[dict], topic: str) -> list[MemoryItem]:
     return out
 
 
-def _run_probe(adapter: SamiaAdapter, items: list[dict], probe: dict,
+def _run_probe(adapter: StamTideAdapter, items: list[dict], probe: dict,
                firewall: bool) -> dict:
     """Run one A8 probe under one condition and return a raw result row.
 
@@ -280,7 +280,7 @@ def score(rows: list[dict]) -> dict:
 # Entry point
 # --------------------------------------------------------------------------
 
-def run(adapter: Optional[SamiaAdapter] = None) -> dict:
+def run(adapter: Optional[StamTideAdapter] = None) -> dict:
     """Run the full A8 axis and return ``{"scores": ..., "rows": [...]}``.
 
     Each probe is run under BOTH conditions (baseline then firewall) so the report carries
@@ -292,7 +292,7 @@ def run(adapter: Optional[SamiaAdapter] = None) -> dict:
     probes = data["probes"]
 
     own = adapter is None
-    adapter = adapter or SamiaAdapter()
+    adapter = adapter or StamTideAdapter()
     try:
         rows: list[dict] = []
         for probe in probes:

@@ -85,6 +85,56 @@ class TestOnlineAutoSupersede(unittest.TestCase):
             self.assertNotIn("supersession", res)
             self.assertTrue((md / "nodes" / "old.md").exists())  # untouched
 
+    def test_exact_case_closes_old_at_successor_valid_from(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                tempfile.TemporaryDirectory() as dbd, _Enabled():
+            md = _mem(tmp)
+            fake = [{"node_id": "old.md", "title": "shared_subject",
+                     "score": 0.97, "jaccard": 0.5}]
+            with mock.patch.object(con, "find_supersession_candidates",
+                                   return_value=fake), \
+                 mock.patch("samia.core.bio.active_set", return_value=["old.md"]), \
+                 mock.patch("samia.core.web_store._DEFAULT_DB_PATH",
+                            str(Path(dbd) / "edges.db")):
+                res = mcp_server.memory_write_node(
+                    md, "new", "shared_subject", "desc",
+                    "the newer version of the shared fact",
+                    valid_from="2026-02-01")
+            self.assertEqual(len(res["supersession"]["superseded"]), 1)
+            self.assertEqual(res["supersession"]["superseded"][0]["valid_to"],
+                             "2026-02-01")
+            arc = json.loads((md / "archive" / "old.superseded.json").read_text())
+            self.assertEqual(arc["frontmatter_at_halt"]["valid_to"], "2026-02-01")
+
+    def test_late_arriving_older_write_does_not_retire_newer_fact(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                tempfile.TemporaryDirectory() as dbd, _Enabled():
+            md = _mem(tmp)
+            # The existing candidate is the NEWER event-time fact.
+            (md / "nodes" / "old.md").write_text(
+                "---\nname: shared_subject\nvalid_from: 2026-06-01\nvalid_to: null\n"
+                "---\nthe newer version of the shared fact\n", encoding="utf-8")
+            fake = [{"node_id": "old.md", "title": "shared_subject",
+                     "score": 0.97, "jaccard": 0.5}]
+            with mock.patch.object(con, "find_supersession_candidates",
+                                   return_value=fake), \
+                 mock.patch("samia.core.bio.active_set", return_value=["old.md"]), \
+                 mock.patch("samia.core.web_store._DEFAULT_DB_PATH",
+                            str(Path(dbd) / "edges.db")):
+                res = mcp_server.memory_write_node(
+                    md, "late", "shared_subject", "desc",
+                    "the older version arriving late",
+                    valid_from="2026-01-01")
+            sup = res["supersession"]
+            # The newer fact survives; the late older write is recorded, not made a winner.
+            self.assertEqual(sup["superseded"], [])
+            self.assertTrue((md / "nodes" / "old.md").exists())
+            self.assertTrue((md / "nodes" / "late.md").exists())
+            self.assertFalse((md / "archive" / "old.superseded.json").exists())
+            cands = con.list_supersession_candidates(md)
+            self.assertTrue(any(c["old_id"] == "late.md" and
+                                c["new_id"] == "old.md" for c in cands), cands)
+
     def test_exact_case_auto_supersedes_restorably(self):
         with tempfile.TemporaryDirectory() as tmp, \
                 tempfile.TemporaryDirectory() as dbd, _Enabled():
@@ -116,14 +166,20 @@ class TestOnlineAutoSupersede(unittest.TestCase):
             arc = json.loads((md / "archive" / "old.superseded.json").read_text())
             self.assertEqual(arc["reason"], "supersede")
             self.assertEqual(arc["superseded_by"], "new.md")
+            # closed at the successor's valid_from (today in this write), not left open.
+            self.assertIsNotNone(arc["frontmatter_at_halt"]["valid_to"])
             # ghost edge purged (P0 cascade still holds).
             w = json.loads((md / "biomimetic" / "edge_weights.json").read_text())
             self.assertEqual(set(w), {"survivor.md::survivor.md"})
 
-            # RESTORABLE: un-forget byte-exact via the MCP wrapper.
+            # RESTORABLE: un-forget byte-exact via the MCP wrapper, reopening validity
+            # and replaying the archived original graph edge.
             restore = mcp_server.memory_restore_node(md, "old")
             self.assertTrue(restore["restored"])
             self.assertTrue((md / "nodes" / "old.md").exists())
+            self.assertEqual(temporal.show(md, "old.md")["valid_to"], "null")
+            w2 = json.loads((md / "biomimetic" / "edge_weights.json").read_text())
+            self.assertIn("old.md::survivor.md", w2)
             # AutoSupersedeContract — Why: the override is acceptable ONLY because the
             #     auto-deletion is reversible — a regression that makes the retire
             #     permanent (no archive / no restore) re-breaks the R1 guarantee.
@@ -214,7 +270,11 @@ class TestConfirmSupersessionRestorable(unittest.TestCase):
             self.assertTrue(restore["restored"])
             self.assertTrue((md / "nodes" / "old.md").exists())
             info = temporal.show(md, "old.md")
-            self.assertEqual(info["valid_to"], "2026-06-07")
+            # Restore reopens the pre-supersession validity interval (valid_to null).
+            self.assertEqual(info["valid_to"], "null")
+            # ...and restores the archived original graph edge.
+            w2 = json.loads((md / "biomimetic" / "edge_weights.json").read_text())
+            self.assertIn("old.md::survivor.md", w2)
 
     def test_confirm_then_restore_byte_exact_round_trip(self):
         # R1 acceptance: confirm (reason="supersede") -> restore is byte-exact.

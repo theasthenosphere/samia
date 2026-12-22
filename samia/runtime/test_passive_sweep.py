@@ -191,6 +191,8 @@ class TestConfirmedAutoSupersedeRestorable(unittest.TestCase):
     def test_confirmed_supersedes_loser_and_restore_round_trips(self):
         with tempfile.TemporaryDirectory() as tmp, _enable():
             md = _mem(tmp, n=2)
+            original_node_0 = (md / "nodes" / "node_0.md").read_text(
+                encoding="utf-8")
             # node_0 valid_from 2026-01-01 (OLDER -> loser); node_1 2026-01-02.
             # The sweep processes node_0 first; its candidate is node_1, the
             # judge confirms; _pick_superseded retires the OLDER one (node_0).
@@ -215,21 +217,25 @@ class TestConfirmedAutoSupersedeRestorable(unittest.TestCase):
             arc_rec = json.loads(arc.read_text())
             self.assertEqual(arc_rec["reason"], "supersede")
             self.assertEqual(arc_rec["superseded_by"], "node_1.md")
-            # valid_to was set on the loser BEFORE the archive (carried in fm).
+            # valid_to was set on the loser BEFORE the archive (carried in fm),
+            # and closed on the successor's valid_from, not the reconciliation date.
             self.assertIn("valid_to", arc_rec["frontmatter_at_halt"])
             self.assertIsNotNone(arc_rec["frontmatter_at_halt"]["valid_to"])
+            self.assertEqual(arc_rec["frontmatter_at_halt"]["valid_to"],
+                             "2026-01-02")
 
             # candidate recorded confirmed in the unified store, mode=passive.
             recs = con.list_supersession_candidates(md, unresolved_only=False)
             self.assertTrue(any(r["mode"] == "passive" and r["confirmed"]
                                 and r["old_id"] == "node_0.md" for r in recs))
 
-            # RESTORABLE: restore_node re-creates node_0 byte-exact.
+            # RESTORABLE: restore_node reopens validity and re-creates node_0
+            # byte-exact as it was BEFORE the supersession close.
             res = ia.restore_node(md, "node_0")
             self.assertTrue(res["restored"])
             self.assertTrue((md / "nodes" / "node_0.md").exists())
             restored = (md / "nodes" / "node_0.md").read_text(encoding="utf-8")
-            self.assertEqual(restored, arc_rec["original_text"])
+            self.assertEqual(restored, original_node_0)
 
 
 # ---------------------------------------------------------------------------
@@ -292,6 +298,167 @@ class TestRejectedRecordedNotDeleted(unittest.TestCase):
 # ---------------------------------------------------------------------------
 # REM subscriber registration — priority 25, only fires in REM
 # ---------------------------------------------------------------------------
+
+
+class TestPassiveCloseDateHistorical(unittest.TestCase):
+    def test_confidence_does_not_override_newer_event_time(self):
+        with tempfile.TemporaryDirectory() as tmp, _enable():
+            md = _mem(tmp, n=2)
+            # node_0: older, high confidence; node_1: newer event-time, lower confidence.
+            (md / "nodes" / "node_0.md").write_text(
+                "---\nname: node_0\naddress: node_0\nvalid_from: 2026-01-01\n"
+                "confidence: 0.95\n"
+                "---\nbody of node 0 shared overlapping words here today\n",
+                encoding="utf-8")
+            (md / "nodes" / "node_1.md").write_text(
+                "---\nname: node_1\naddress: node_1\nvalid_from: 2026-03-01\n"
+                "confidence: 0.50\n"
+                "---\nbody of node 1 shared overlapping words here today\n",
+                encoding="utf-8")
+
+            def finder(text, *a, **k):
+                if "node 0" in text:
+                    return [{"node_id": "node_1.md", "title": "node_1",
+                             "score": 0.97}]
+                return []
+
+            def judge(text, cands):
+                return [{"existing_claim_id": "node_1.md", "confidence": 0.99,
+                         "explanation": "node_0 X vs node_1 not-X"}]
+
+            f_p, j_p = _patch_finder_judge(finder, judge)
+            with f_p, j_p:
+                out = con.passive_sweep(md, budget=10)
+            self.assertEqual(out["superseded"], 1)
+            self.assertFalse((md / "nodes" / "node_0.md").exists())
+            self.assertTrue((md / "nodes" / "node_1.md").exists())
+            arc = json.loads(
+                (md / "archive" / "node_0.superseded.json").read_text())
+            self.assertEqual(arc["frontmatter_at_halt"]["valid_to"], "2026-03-01")
+
+    def test_equal_date_and_confidence_deferred_not_alphabetical(self):
+        with tempfile.TemporaryDirectory() as tmp, _enable():
+            md = _mem(tmp, n=2)
+            for i in (0, 1):
+                (md / "nodes" / f"node_{i}.md").write_text(
+                    f"---\nname: node_{i}\naddress: node_{i}\n"
+                    "valid_from: 2026-02-01\nconfidence: 0.8\n---\n"
+                    f"body of node {i} shared overlapping words here today\n",
+                    encoding="utf-8")
+
+            def finder(text, *a, **k):
+                return [{"node_id": "node_1.md" if "node 0" in text else "node_0.md",
+                         "title": "x", "score": 0.97}]
+
+            def judge(text, cands):
+                return [{"existing_claim_id": cands[0]["node_id"],
+                         "confidence": 0.99, "explanation": "tie"}]
+
+            f_p, j_p = _patch_finder_judge(finder, judge)
+            with f_p, j_p:
+                out = con.passive_sweep(md, budget=10)
+            self.assertEqual(out["superseded"], 0)
+            self.assertTrue((md / "nodes" / "node_0.md").exists())
+            self.assertTrue((md / "nodes" / "node_1.md").exists())
+            recs = con.list_supersession_candidates(md)
+            self.assertTrue(any(r.get("status") == "unresolved-temporal-tie"
+                                for r in recs))
+
+    def test_close_uses_successor_valid_from_for_history(self):
+        import datetime as _dt
+        from samia.core import temporal
+        with tempfile.TemporaryDirectory() as tmp, _enable():
+            md = _mem(tmp, n=2)
+            (md / "nodes" / "node_1.md").write_text(
+                "---\nname: node_1\naddress: node_1\nvalid_from: 2026-03-01\n"
+                "---\nbody of node 1 shared overlapping words here today\n",
+                encoding="utf-8")
+
+            def finder(text, *a, **k):
+                if "node 0" in text:
+                    return [{"node_id": "node_1.md", "title": "node_1",
+                             "score": 0.97}]
+                return []
+
+            def judge(text, cands):
+                return [{"existing_claim_id": "node_1.md", "confidence": 0.95,
+                         "explanation": "node_0 X vs node_1 not-X"}]
+
+            f_p, j_p = _patch_finder_judge(finder, judge)
+            with f_p, j_p:
+                out = con.passive_sweep(md, budget=10)
+
+            self.assertEqual(out["superseded"], 1)
+            arc = json.loads(
+                (md / "archive" / "node_0.superseded.json").read_text())
+            self.assertEqual(arc["frontmatter_at_halt"]["valid_to"], "2026-03-01")
+
+            before = temporal.query(
+                md, at=_dt.date(2026, 2, 1), since=None, range_pair=None,
+                semantic=None, top_k=10, include_superseded=True)
+            before_nodes = {h["node"] for h in before if "node" in h}
+            self.assertIn("node_0.md", before_nodes)
+            self.assertNotIn("node_1.md", before_nodes)
+
+            after = temporal.query(
+                md, at=_dt.date(2026, 3, 15), since=None, range_pair=None,
+                semantic=None, top_k=10, include_superseded=True)
+            after_nodes = {h["node"] for h in after if "node" in h}
+            self.assertIn("node_1.md", after_nodes)
+            self.assertNotIn("node_0.md", after_nodes)
+
+            # Half-open boundary: on the successor's valid_from date, the
+            # predecessor's interval has ended (no overlap with successor).
+            at_boundary = temporal.query(
+                md, at=_dt.date(2026, 3, 1), since=None, range_pair=None,
+                semantic=None, top_k=10, include_superseded=True)
+            boundary_nodes = {h["node"] for h in at_boundary if "node" in h}
+            self.assertIn("node_1.md", boundary_nodes)
+            self.assertNotIn("node_0.md", boundary_nodes)
+
+    def test_disjoint_historical_interval_not_retired_or_extended(self):
+        import datetime as _dt
+        from samia.core import temporal
+        with tempfile.TemporaryDirectory() as tmp, _enable():
+            md = _mem(tmp, n=2)
+            # node_0 is ALREADY CLOSED before node_1 even begins: disjoint.
+            (md / "nodes" / "node_0.md").write_text(
+                "---\nname: node_0\naddress: node_0\nvalid_from: 2026-01-01\n"
+                "valid_to: 2026-01-31\n"
+                "---\nbody of node 0 shared overlapping words here today\n",
+                encoding="utf-8")
+            (md / "nodes" / "node_1.md").write_text(
+                "---\nname: node_1\naddress: node_1\nvalid_from: 2026-03-01\n"
+                "---\nbody of node 1 shared overlapping words here today\n",
+                encoding="utf-8")
+
+            def finder(text, *a, **k):
+                if "node 0" in text:
+                    return [{"node_id": "node_1.md", "title": "node_1",
+                             "score": 0.97}]
+                if "node 1" in text:
+                    return [{"node_id": "node_0.md", "title": "node_0",
+                             "score": 0.97}]
+                return []
+
+            def judge(text, cands):
+                return [{"existing_claim_id": cands[0]["node_id"],
+                         "confidence": 0.99, "explanation": "injected"}]
+
+            f_p, j_p = _patch_finder_judge(finder, judge)
+            with f_p, j_p:
+                out = con.passive_sweep(md, budget=10)
+
+            self.assertEqual(out["superseded"], 0)
+            self.assertTrue((md / "nodes" / "node_0.md").exists())
+            self.assertTrue((md / "nodes" / "node_1.md").exists())
+            # Original closed interval is preserved, not extended to today/winner.
+            info = temporal.show(md, "node_0.md")
+            self.assertEqual(info["valid_to"], "2026-01-31")
+            gap = temporal.query(
+                md, at=_dt.date(2026, 2, 15), since=None, range_pair=None,
+                semantic=None, top_k=10, include_superseded=True)
+            self.assertEqual({h["node"] for h in gap if "node" in h}, set())
 
 
 class TestRegistration(_RegistryIsolation):

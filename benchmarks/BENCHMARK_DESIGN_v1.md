@@ -31,7 +31,7 @@ benchmarks/
   BENCHMARK_DESIGN_v1.md        ← this file (methodology)
   data/                         ← versioned task datasets + SHA256SUMS
   adapters/base.py              ← MemoryAdapter ABC (store/recall/consolidate/reset)
-  adapters/samia_adapter.py     ← STAM/TIDE impl (imports the INSTALLED package)
+  adapters/stam_tide_adapter.py     ← STAM/TIDE impl (imports the INSTALLED package)
   tasks/a1_retrieval.py ... a9_latency.py   ← one runnable module per axis (deterministic, seeded)
   run_benchmark.py              ← CLI: runs axes → writes results/raw_<axis>.jsonl + scores.json
   score.py                      ← programmatic scorers (+ pinned-judge wrapper, transcripts saved)
@@ -42,7 +42,7 @@ benchmarks/
 Run: `python benchmarks/run_benchmark.py --adapter samia --seed 1337 --sizes 100,1000,10000` → deterministic `scores.json` + `REPORT.md`.
 
 ## v1 build order
-1. `adapters/base.py` + `adapters/samia_adapter.py` (against the installed package) → smoke: store/recall round-trips.
+1. `adapters/base.py` + `adapters/stam_tide_adapter.py` (against the installed package) → smoke: store/recall round-trips.
 2. Dataset generators (seeded, checksummed) for A1–A8; A9 reuses A1 data at 3 sizes.
 3. Task modules A1→A9, programmatic scorers, `run_benchmark.py`.
 4. `REPORT.md` generator + `repro/` (Docker + seeds) → one-command repeat.

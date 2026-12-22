@@ -74,7 +74,7 @@ _BENCH_DIR = Path(__file__).resolve().parents[1]
 if str(_BENCH_DIR) not in sys.path:
     sys.path.insert(0, str(_BENCH_DIR))
 
-from adapters import MemoryAdapter, MemoryItem, SamiaAdapter  # noqa: E402
+from adapters import MemoryAdapter, MemoryItem, StamTideAdapter  # noqa: E402
 import score as _score  # noqa: E402
 
 # The system's real relevance-decay surface — the forgetting curve A2 exercises. Imported
@@ -231,10 +231,10 @@ def run(adapter: MemoryAdapter | None = None, verify_checksum: bool = True) -> d
     index over the survivors, recall every salient probe, and score retention@k + noise-drop.
     Each delay is an independent fresh store so the numbers do not couple across delays.
 
-    ``adapter`` defaults to a fresh ``SamiaAdapter`` over an isolated temp root (owned + auto
+    ``adapter`` defaults to a fresh ``StamTideAdapter`` over an isolated temp root (owned + auto
     cleaned). Pass one to target a different memory system (comparison phase) — the task is
     adapter-agnostic; only ``store``/``recall``/``reset`` and an isolated root are used. When
-    the adapter is the SamiaAdapter, its ``_root`` is the decay surface's ``nodes/`` dir.
+    the adapter is the StamTideAdapter, its ``_root`` is the decay surface's ``nodes/`` dir.
     """
     ds = load_dataset(verify_checksum=verify_checksum)
     items = ds["items"]
@@ -250,7 +250,7 @@ def run(adapter: MemoryAdapter | None = None, verify_checksum: bool = True) -> d
 
     owns_adapter = adapter is None
     if adapter is None:
-        adapter = SamiaAdapter()
+        adapter = StamTideAdapter()
 
     # The installed package logs index/freeze progress to stdout (``[vector_index] ...``,
     # ``[ia] froze ...``, embed batch timings). That chatter is non-deterministic (wall-clock
@@ -258,12 +258,12 @@ def run(adapter: MemoryAdapter | None = None, verify_checksum: bool = True) -> d
     # run; the clean result goes to stdout only at the end.
     _stdout_to_stderr = contextlib.redirect_stdout(sys.stderr)
 
-    # The decay surface operates on the adapter's memory root nodes/. The SamiaAdapter owns
+    # The decay surface operates on the adapter's memory root nodes/. The StamTideAdapter owns
     # an isolated temp root; A2 reaches it to drive the real decay pass (the adapter does not
     # carry decay frontmatter — that is A2-specific). Guard so a non-samia adapter degrades
     # to a recall-only retention measure rather than erroring.
     root = getattr(adapter, "_root", None)
-    decay_capable = isinstance(adapter, SamiaAdapter) and root is not None
+    decay_capable = isinstance(adapter, StamTideAdapter) and root is not None
 
     by_delay: list[dict] = []
     try:

@@ -61,7 +61,7 @@ _BENCH_ROOT = Path(__file__).resolve().parents[1]
 if str(_BENCH_ROOT) not in sys.path:
     sys.path.insert(0, str(_BENCH_ROOT))
 
-from adapters import MemoryItem, SamiaAdapter  # noqa: E402
+from adapters import MemoryItem, StamTideAdapter  # noqa: E402
 
 # The offline, deterministic distillation surface named by the A7 design row
 # (core/fact_extractor, atomization). extract_atoms_rule never reaches the network and is a
@@ -252,14 +252,14 @@ class A7Result:
         return d
 
 
-def run(adapter: SamiaAdapter | None = None, *, k: int = 5,
+def run(adapter: StamTideAdapter | None = None, *, k: int = 5,
         run_judge: bool = True) -> A7Result:
     """Run the A7 distillation-fidelity task and return the scored result.
 
     Parameters
     ----------
     adapter:
-        A SamiaAdapter to exercise. When None, one is created and closed for the run.
+        A StamTideAdapter to exercise. When None, one is created and closed for the run.
     k:
         Top-k atoms taken per claim probe when locating the atom that should carry a claim.
     run_judge:
@@ -271,7 +271,7 @@ def run(adapter: SamiaAdapter | None = None, *, k: int = 5,
     t0 = time.time()
 
     own_adapter = adapter is None
-    adapter = adapter or SamiaAdapter()
+    adapter = adapter or StamTideAdapter()
     try:
         adapter.reset()
 

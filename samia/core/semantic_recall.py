@@ -479,7 +479,7 @@ def format_facts(atoms: list[dict], budget_tokens: int | None = None) -> str:
 def _assemble_evidence_text(memory_dir: Path, chain_out: dict) -> tuple[str, list[str]]:
     """Assemble evidence TEXT + dia_ids from a chainogram_retrieve result.
 
-    What: mirrors samia_adapter.retrieve's assembly — sorted loaded-node names ->
+    What: mirrors stam_tide_adapter.retrieve's assembly — sorted loaded-node names ->
       read each body -> strip frontmatter -> join with newlines. While scanning the
       frontmatter, collects every `dia:` value into dia_ids.
     Why: the composer needs the SAME evidence text the existing adapter produces (so the

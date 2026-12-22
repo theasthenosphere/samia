@@ -140,6 +140,7 @@ from .write import (  # noqa: F401
     memory_restore_node,
     _register_ring_and_salience,
     _node_subject,
+    _node_valid_from,
     _salience_guards_supersede,
     _online_supersede,
 )

@@ -63,7 +63,7 @@ _BENCH_ROOT = Path(__file__).resolve().parent.parent
 if str(_BENCH_ROOT) not in sys.path:
     sys.path.insert(0, str(_BENCH_ROOT))
 
-from adapters import MemoryItem, SamiaAdapter  # noqa: E402
+from adapters import MemoryItem, StamTideAdapter  # noqa: E402
 import score as _score  # noqa: E402
 
 _DATA_DIR = _BENCH_ROOT / "data" / "a9_latency"
@@ -137,7 +137,7 @@ def _sample_indices(n: int, sample: int, seed: int) -> list[int]:
     return sorted(rng.sample(range(n), sample))
 
 
-def measure_size(adapter: SamiaAdapter, items: list[MemoryItem], probes: list[dict],
+def measure_size(adapter: StamTideAdapter, items: list[MemoryItem], probes: list[dict],
                  size: int, sample: int, k: int = RECALL_K) -> dict:
     """Store ``size`` facts, time ingest + a probe sample's recall, return a raw record.
 
@@ -219,7 +219,7 @@ def run(sizes: tuple[int, ...] = DEFAULT_SIZES, sample: int = DEFAULT_SAMPLE,
     results_dir.mkdir(parents=True, exist_ok=True)
     raw_records: list[dict] = []
 
-    with SamiaAdapter() as adapter:
+    with StamTideAdapter() as adapter:
         for size in sizes:
             if size > len(items):
                 print(f"  skip N={size}: dataset has only {len(items)} facts",

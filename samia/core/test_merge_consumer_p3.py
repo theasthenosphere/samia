@@ -301,10 +301,10 @@ class TestPassiveSweepSalienceGuard(unittest.TestCase):
         return [{"existing_claim_id": "node_1.md", "confidence": 0.95,
                  "explanation": "node_0 X vs node_1 not-X"}]
 
-    def test_high_salience_loser_surfaced_not_superseded(self):
+    def test_high_salience_loser_still_superseded_but_preserved(self):
         with tempfile.TemporaryDirectory() as tmp, _enable_contradiction():
             md = _mem_pair(tmp)
-            # node_0 is OLDER (the loser) AND high-salience -> guard fires.
+            # node_0 is OLDER (the loser) AND high-salience.
             (md / "nodes" / "node_0.md").write_text(
                 "---\nname: node_0\nvalid_from: 2026-01-01\nsalience: 0.95\n"
                 "---\nbody of node 0 shared overlapping words here today\n",
@@ -313,26 +313,22 @@ class TestPassiveSweepSalienceGuard(unittest.TestCase):
                 "---\nname: node_1\nvalid_from: 2026-01-02\nsalience: 0.1\n"
                 "---\nbody of node 1 shared overlapping words here today\n",
                 encoding="utf-8")
-            # GuardOverJudge — What: run the passive sweep with the cosine finder + LLM judge
-            #     mocked to CONFIRM the contradiction, on an older high-salience loser (node_0).
             with mock.patch.object(con, "find_supersession_candidates",
                                    side_effect=self._finder), \
                     mock.patch.object(con, "judge_contradictions",
                                       side_effect=self._judge):
                 out = con.passive_sweep(md, budget=10)
-            # The judge confirmed, but the guard SURFACED instead of superseding.
-            self.assertEqual(out["superseded"], 0)
-            self.assertEqual(out["guarded"], 1)
-            # GuardOverJudge — Why: even a judge-confirmed supersession must NOT auto-remove a
-            #     high-salience memory — the salience guard outranks the judge and surfaces the
-            #     loser for operator review, keeping it live and the action reversible (Q5a/D6).
-            # The high-salience loser is STILL live (nothing removed) — reversible.
+            # Salience preserves the important memory restorably; it does NOT keep
+            # an obsolete claim current alongside its replacement.
+            self.assertEqual(out["superseded"], 1)
+            self.assertEqual(out["guarded"], 0)
+            self.assertFalse((md / "nodes" / "node_0.md").exists())
+            arc = json.loads(
+                (md / "archive" / "node_0.superseded.json").read_text())
+            self.assertEqual(arc["frontmatter_at_halt"]["salience"], 0.95)
+            self.assertEqual(arc["frontmatter_at_halt"]["valid_to"], "2026-01-02")
+            self.assertTrue(ia.restore_node(md, "node_0")["restored"])
             self.assertTrue((md / "nodes" / "node_0.md").exists())
-            self.assertFalse((md / "archive" / "node_0.superseded.json").exists())
-            # Surfaced for review in the unified store (status surfaced-salience).
-            recs = con.list_supersession_candidates(md, unresolved_only=True)
-            self.assertTrue(any(r.get("status") == "surfaced-salience"
-                                and r.get("old_id") == "node_0.md" for r in recs))
 
     def test_low_salience_loser_still_superseded(self):
         """A LOW-salience loser is auto-superseded exactly as before P3."""
@@ -361,13 +357,14 @@ class TestPassiveSweepSalienceGuard(unittest.TestCase):
 
 class TestOnlineSupersedeSalienceGuard(unittest.TestCase):
 
-    def test_online_high_salience_old_node_surfaced_not_removed(self):
+    def test_online_high_salience_old_node_superseded_but_restorable(self):
         from samia.core import mcp_server
         with tempfile.TemporaryDirectory() as tmp, _enable_contradiction():
             md = Path(tmp)
             (md / "nodes").mkdir(parents=True, exist_ok=True)
             (md / "biomimetic").mkdir(parents=True, exist_ok=True)
-            # old is high-salience; the write would otherwise auto-supersede it.
+            # old is high-salience; it must still retire from current claims,
+            # but remain preserved in the restorable archive.
             (md / "nodes" / "old.md").write_text(
                 "---\nname: old\nsubject: topic-z\nsalience: 0.95\n"
                 "---\nthe shared claim text about topic z here\n",
@@ -389,14 +386,14 @@ class TestOnlineSupersedeSalienceGuard(unittest.TestCase):
                 res = mcp_server._online_supersede(
                     md, "new.md", "the shared claim text about topic z here",
                     None)
-            # Guarded, not superseded — old node still live, nothing archived.
-            self.assertEqual(res["superseded"], [])
-            self.assertEqual(len(res.get("guarded", [])), 1)
+            self.assertEqual(len(res["superseded"]), 1)
+            self.assertEqual(res["superseded"][0]["old_id"], "old.md")
+            self.assertFalse((md / "nodes" / "old.md").exists())
+            arc = json.loads(
+                (md / "archive" / "old.superseded.json").read_text())
+            self.assertEqual(arc["frontmatter_at_halt"]["salience"], 0.95)
+            self.assertTrue(ia.restore_node(md, "old")["restored"])
             self.assertTrue((md / "nodes" / "old.md").exists())
-            self.assertFalse((md / "archive" / "old.superseded.json").exists())
-            recs = con.list_supersession_candidates(md, unresolved_only=True)
-            self.assertTrue(any(r.get("status") == "surfaced-salience"
-                                for r in recs))
 
 
 if __name__ == "__main__":

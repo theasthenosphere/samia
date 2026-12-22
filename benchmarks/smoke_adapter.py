@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import sys
 
-from adapters import MemoryItem, SamiaAdapter
+from adapters import MemoryItem, StamTideAdapter
 
 
 # Five unambiguous facts (clean gold labels — defect D1/D2/D4). The query targets exactly
@@ -43,7 +43,7 @@ _GOLD_ID = "fact_cat"
 
 
 def main() -> int:
-    with SamiaAdapter() as adapter:
+    with StamTideAdapter() as adapter:
         adapter.reset()
 
         stored = adapter.store(_FACTS)

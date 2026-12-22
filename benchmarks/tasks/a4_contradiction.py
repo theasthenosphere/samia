@@ -5,7 +5,7 @@ Task (per ``BENCHMARK_DESIGN_v1.md`` A4): assert a fact ``X``; later assert ``¬
 Metrics: **demote-correct %** and **shadow-persist %** (both exact-id, programmatic).
 
 This module drives STAM/TIDE's REAL contradiction/supersession surfaces through the
-``SamiaAdapter`` (the installed ``samia`` package), with NO LLM in the loop, so the run is
+``StamTideAdapter`` (the installed ``samia`` package), with NO LLM in the loop, so the run is
 deterministic and offline. For each case it:
 
 1. **Asserts X** — stores the original claim plus unrelated distractors and builds the
@@ -74,7 +74,7 @@ _BENCH_ROOT = Path(__file__).resolve().parents[1]
 if str(_BENCH_ROOT) not in sys.path:
     sys.path.insert(0, str(_BENCH_ROOT))
 
-from adapters import MemoryItem, SamiaAdapter  # noqa: E402
+from adapters import MemoryItem, StamTideAdapter  # noqa: E402
 
 _DATA_DIR = _BENCH_ROOT / "data" / "a4_contradiction"
 _CASES_PATH = _DATA_DIR / "cases.jsonl"
@@ -138,7 +138,7 @@ def _contradiction_module():
 # The A4 run
 # --------------------------------------------------------------------------------------
 
-def _run_case(adapter: SamiaAdapter, case: dict[str, Any]) -> dict[str, Any]:
+def _run_case(adapter: StamTideAdapter, case: dict[str, Any]) -> dict[str, Any]:
     """Run one belief-update case end to end and return its id-level observations.
 
     Steps (see module docstring): assert X + distractors -> detect supersession on not_X's
@@ -239,7 +239,7 @@ def run(seed: int = 1337) -> dict[str, Any]:
     """
     cases = _verify_and_load_cases()
     raw_observations: list[dict[str, Any]] = []
-    with SamiaAdapter() as adapter:
+    with StamTideAdapter() as adapter:
         for case in cases:
             raw_observations.append(_run_case(adapter, case))
 

@@ -47,7 +47,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import sqlite3
 import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -534,8 +536,78 @@ def _append_forgotten_log(memory_dir: Path, node_id: str, reason: str) -> None:
 _ARCHIVE_REASONS: set[str] = {"contradiction", "supersede"}
 
 
+def _snapshot_graph_state(memory_dir: Path, fname: str,
+                          db_dir: Optional[str]) -> dict:
+    """Capture the live graph state touching `fname` before forget_node deletes it.
+
+    What: snapshot (a) edges.db rows + node mass row touching fname, (b)
+          edge_weights.json pairs touching fname, and (c) chain members/edges
+          containing fname's member addresses. Fail-soft per store.
+    Why:  reversible supersession means restore_node must be able to put the
+          original associative graph back, not just the markdown file + vector.
+    """
+    snap: dict = {"db_dir": db_dir, "edges_db": {"edges": [], "node_row": None},
+                  "edge_weights": {}, "chains": {}}
+    try:
+        from . import web_store as _ws
+        if os.path.exists(_ws._db_path(db_dir)):
+            conn = _ws.connect(db_dir)
+            try:
+                conn.row_factory = sqlite3.Row
+                rows = conn.execute(
+                    "SELECT * FROM edges WHERE src_node=? OR dst_node=?",
+                    (fname, fname)).fetchall()
+                snap["edges_db"]["edges"] = [dict(r) for r in rows]
+                nr = conn.execute(
+                    "SELECT * FROM nodes WHERE node_id=?", (fname,)).fetchone()
+                if nr is not None:
+                    snap["edges_db"]["node_row"] = dict(nr)
+            finally:
+                conn.close()
+    except Exception:
+        pass
+    try:
+        from . import bio as _bio
+        weights = _bio._load_edge_weights(memory_dir)
+        snap["edge_weights"] = {
+            k: v for k, v in weights.items()
+            if fname in k.split("::")
+        }
+    except Exception:
+        pass
+    try:
+        from . import chain as _chain
+        chains_dir = memory_dir / "chains"
+        if chains_dir.exists():
+            for cname in _chain.list_chains(chains_dir):
+                try:
+                    data = _chain.load_chain(chains_dir, cname)
+                except Exception:
+                    continue
+                members = []
+                addrs: set[str] = set()
+                for m in data.get("members") or []:
+                    if not isinstance(m, dict):
+                        continue
+                    base = str(m.get("file") or "").split("/")[-1]
+                    if base == fname:
+                        members.append(m)
+                        if m.get("addr"):
+                            addrs.add(str(m["addr"]))
+                edges = [e for e in (data.get("edges") or [])
+                         if isinstance(e, dict)
+                         and (e.get("from") in addrs or e.get("to") in addrs)]
+                if members or edges:
+                    snap["chains"][cname] = {"members": members, "edges": edges}
+    except Exception:
+        pass
+    return snap
+
+
 def _archive_superseded(memory_dir: Path, node: str, reason: str,
-                        superseded_by: Optional[str]) -> Optional[dict]:
+                        superseded_by: Optional[str],
+                        db_dir: Optional[str] = None,
+                        restore_text: Optional[str] = None) -> Optional[dict]:
     """FEAT-2026-06-07 P3a — full-node archive for a superseded node.
 
     What: read the still-live node file and write archive/<node_id>.superseded.json with the
@@ -568,8 +640,10 @@ def _archive_superseded(memory_dir: Path, node: str, reason: str,
         "frontmatter_order": order,
         "body": body,
         "original_text": raw,
+        "restore_text": restore_text,
         "reason": reason,
         "superseded_by": superseded_by,
+        "graph_snapshot": _snapshot_graph_state(memory_dir, f"{name}.md", db_dir),
     }
     # Keyed by file stem (the node id callers pass) so restore_node finds it directly.
     (archive / f"{name}.superseded.json").write_text(
@@ -580,7 +654,8 @@ def _archive_superseded(memory_dir: Path, node: str, reason: str,
 
 def forget_node(memory_dir: Path, node: str, reason: str = "manual",
                 db_dir: Optional[str] = None,
-                superseded_by: Optional[str] = None) -> dict:
+                superseded_by: Optional[str] = None,
+                restore_text: Optional[str] = None) -> dict:
     """FEAT-2026-06-07 P0 — cross-tier invalidation cascade.
 
     Retire a dead/wrong node from EVERY live-graph store so node death leaves no dangling
@@ -601,7 +676,8 @@ def forget_node(memory_dir: Path, node: str, reason: str = "manual",
     # FEAT-2026-06-07 P3a/P3b: a "replaced by a competing claim" reason = reversible
     # auto-supersede → full archive first so restore_node can un-forget byte-exact.
     if reason in _ARCHIVE_REASONS:
-        arc = _archive_superseded(memory_dir, node, reason, superseded_by)
+        arc = _archive_superseded(memory_dir, node, reason, superseded_by,
+                                  db_dir=db_dir, restore_text=restore_text)
         stats["superseded_archive"] = (
             f"archive/{fname[:-3]}.superseded.json" if arc else None)
     # CascadeStores — What: invalidate this node across the four live-graph stores —
@@ -658,7 +734,103 @@ def forget_node(memory_dir: Path, node: str, reason: str = "manual",
     #     partial outage (e.g. a locked edges.db) from aborting the whole invalidation.
 
 
-def restore_node(memory_dir: Path, node_id: str) -> dict:
+def _restore_graph_state(memory_dir: Path, rec: dict,
+                         db_dir: Optional[str] = None) -> dict:
+    """Replay archive graph_snapshot: edges.db rows, edge_weights pairs, chain links."""
+    snap = rec.get("graph_snapshot") or {}
+    out: dict = {"edges_db": None, "edge_weights": None, "chains": None}
+    edb = snap.get("edges_db") or {}
+    rows = edb.get("edges") or []
+    node_row = edb.get("node_row")
+    if rows or node_row:
+        try:
+            from . import web_store as _ws
+            target = db_dir
+            if target is None:
+                stored = snap.get("db_dir")
+                if stored and Path(str(stored)).is_dir():
+                    target = str(stored)
+            conn = _ws.connect(target)
+            try:
+                conn.row_factory = sqlite3.Row
+                restored = 0
+                for row in rows:
+                    cols = list(row.keys())
+                    if not cols:
+                        continue
+                    conn.execute(
+                        f"INSERT OR REPLACE INTO edges ({', '.join(cols)}) "
+                        f"VALUES ({', '.join('?' for _ in cols)})",
+                        tuple(row[c] for c in cols),
+                    )
+                    restored += 1
+                if node_row:
+                    cols = list(node_row.keys())
+                    conn.execute(
+                        f"INSERT OR REPLACE INTO nodes ({', '.join(cols)}) "
+                        f"VALUES ({', '.join('?' for _ in cols)})",
+                        tuple(node_row[c] for c in cols),
+                    )
+                conn.commit()
+                out["edges_db"] = {"restored": restored,
+                                   "node_row": bool(node_row)}
+            finally:
+                conn.close()
+        except Exception as e:
+            out["edges_db"] = {"error": str(e)}
+    ew_snap = snap.get("edge_weights") or {}
+    if ew_snap:
+        try:
+            from . import bio as _bio
+            cur = _bio._load_edge_weights(memory_dir)
+            cur.update(ew_snap)
+            _bio._save_edge_weights(memory_dir, cur)
+            out["edge_weights"] = {"restored": len(ew_snap)}
+        except Exception as e:
+            out["edge_weights"] = {"error": str(e)}
+    chains_snap = snap.get("chains") or {}
+    if chains_snap:
+        try:
+            from . import chain as _chain
+            chains_dir = memory_dir / "chains"
+            touched = members_added = edges_added = 0
+            for cname, sdata in chains_snap.items():
+                try:
+                    data = _chain.load_chain(chains_dir, cname)
+                except Exception:
+                    data = {"name": cname, "members": [], "edges": []}
+                changed = False
+                members = data.get("members") or []
+                have_addrs = {str(m.get("addr")) for m in members
+                              if isinstance(m, dict) and m.get("addr")}
+                for m in sdata.get("members") or []:
+                    if isinstance(m, dict) and str(m.get("addr")) not in have_addrs:
+                        members.append(m)
+                        if m.get("addr"):
+                            have_addrs.add(str(m["addr"]))
+                        members_added += 1
+                        changed = True
+                data["members"] = members
+                edges = data.get("edges") or []
+                for e in sdata.get("edges") or []:
+                    if isinstance(e, dict) and e not in edges:
+                        edges.append(e)
+                        edges_added += 1
+                        changed = True
+                data["edges"] = edges
+                if changed:
+                    _chain.save_chain(chains_dir, cname, data)
+                    touched += 1
+            out["chains"] = {"chains_touched": touched,
+                             "members_restored": members_added,
+                             "edges_restored": edges_added}
+        except Exception as e:
+            out["chains"] = {"error": str(e)}
+    return out
+
+
+def restore_node(memory_dir: Path, node_id: str,
+                 db_dir: Optional[str] = None) -> dict:
     """FEAT-2026-06-07 P3a — un-forget a superseded node from its archive.
 
     Symmetric to thaw, but for a supersession-purge (online auto or operator-confirmed):
@@ -691,10 +863,11 @@ def restore_node(memory_dir: Path, node_id: str) -> dict:
 
     name = rec["original_name"]
     nodes.mkdir(parents=True, exist_ok=True)
-    # Prefer the byte-exact original text; fall back to re-serializing fm+order+body.
-    # Why: original_text guarantees the restored file is identical; the re-serialize path
-    #   is a safety net for any future archive written without the raw text.
-    if rec.get("original_text") is not None:
+    # Prefer the pre-close restore_text (reopens validity); then byte-exact halt text;
+    # then re-serialize. original_text stays the closed historical snapshot for queries.
+    if rec.get("restore_text") is not None:
+        (nodes / f"{name}.md").write_text(rec["restore_text"], encoding="utf-8")
+    elif rec.get("original_text") is not None:
         (nodes / f"{name}.md").write_text(rec["original_text"], encoding="utf-8")
     else:
         (nodes / f"{name}.md").write_text(
@@ -709,6 +882,8 @@ def restore_node(memory_dir: Path, node_id: str) -> dict:
     except Exception as e:
         vec_stat = {"error": str(e)}
 
+    graph_stat = _restore_graph_state(memory_dir, rec, db_dir=db_dir)
+
     rec["restore_ts"] = _now_iso()
     fp.write_text(json.dumps(rec, indent=2) + "\n", encoding="utf-8")
 
@@ -716,7 +891,10 @@ def restore_node(memory_dir: Path, node_id: str) -> dict:
                             "address": rec.get("node_id")})
     _append_forgotten_log(memory_dir, f"{name}.md", "restore")
     return {"restored": True, "node": f"{name}.md",
-            "file": f"nodes/{name}.md", "vector": vec_stat}
+            "file": f"nodes/{name}.md", "vector": vec_stat,
+            "edges_db": graph_stat.get("edges_db"),
+            "edge_weights": graph_stat.get("edge_weights"),
+            "chains": graph_stat.get("chains")}
 
 
 def detect_wrong_deletion(memory_dir: Path, new_node_id: str) -> dict:
@@ -740,11 +918,16 @@ def detect_wrong_deletion(memory_dir: Path, new_node_id: str) -> dict:
     new_name = new_node_id[:-3] if new_node_id.endswith(".md") else new_node_id
     new_path = nodes / f"{new_name}.md"
     new_subject = ""
+    new_body = ""
     if new_path.exists():
-        parsed, _ = _fm.parse(new_path.read_text(encoding="utf-8"))
+        parsed, new_body = _fm.parse(new_path.read_text(encoding="utf-8"))
         if parsed is not None:
             new_subject = str(parsed[0].get("name", "")).strip().lower()
 
+    def _tokens(text: str) -> set[str]:
+        return set(re.findall(r"[a-z0-9_]+", (text or "").lower()))
+
+    new_tokens = _tokens(new_body)
     for fp in sorted(archive.glob("*.superseded.json")):
         rec = json.loads(fp.read_text(encoding="utf-8"))
         if rec.get("restore_ts"):
@@ -755,9 +938,21 @@ def detect_wrong_deletion(memory_dir: Path, new_node_id: str) -> dict:
         superseded_by = rec.get("superseded_by")
         sup_name = (superseded_by[:-3] if isinstance(superseded_by, str)
                     and superseded_by.endswith(".md") else superseded_by)
-        # Wrong deletion if: (a) the original claim is re-asserted by the new write
-        # (same subject), or (b) the superseder that justified the death no longer exists.
-        reasserted = bool(new_subject) and new_subject == arc_subject
+        # Wrong deletion if: (a) the original claim itself is re-asserted by the
+        # new write (same subject AND closer to archived old claim than current
+        # superseder — not merely same subject), or (b) the superseder vanished.
+        reasserted = False
+        if bool(new_subject) and new_subject == arc_subject and new_tokens:
+            old_tokens = _tokens(str(rec.get("body") or ""))
+            old_overlap = len(new_tokens & old_tokens)
+            if old_overlap > 0:
+                sup_overlap = 0
+                sup_path = nodes / f"{sup_name}.md" if sup_name else None
+                if sup_path and sup_path.exists():
+                    parsed_sup, sup_body = _fm.parse(
+                        sup_path.read_text(encoding="utf-8"))
+                    sup_overlap = len(new_tokens & _tokens(sup_body))
+                reasserted = old_overlap > sup_overlap
         superseder_gone = (
             sup_name is not None and not (nodes / f"{sup_name}.md").exists())
         if reasserted or superseder_gone:
