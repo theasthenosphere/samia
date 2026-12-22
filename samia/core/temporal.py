@@ -342,6 +342,24 @@ def _node_bounds_at(memory_dir: Path, fname: str,
                 fm = dict(r.get("frontmatter_at_halt") or {})
                 vf = parse_date(str(fm.get("valid_from") or ""))
                 vt = parse_date(str(fm.get("valid_to") or ""))
+                # Record-time lens: before this retirement was recorded, the node
+                # was still live with its pre-close (open or original) validity.
+                if record_cutoff is not None:
+                    halt_d = parse_date(str(r.get("halt_ts") or ""))
+                    if halt_d is not None and record_cutoff < halt_d:
+                        rtxt = r.get("restore_text")
+                        if rtxt:
+                            try:
+                                rlines, _ = split_frontmatter(str(rtxt))
+                                pvf = parse_date(fm_get(rlines, "valid_from"))
+                                pvt = parse_date(fm_get(rlines, "valid_to"))
+                                if pvf is not None:
+                                    vf = pvf
+                                vt = pvt
+                            except Exception:
+                                vt = None
+                        else:
+                            vt = None
                 candidates.append((fm, vf, vt, "archived"))
         except OSError:
             pass
@@ -374,18 +392,40 @@ def _pending_actionability_map(memory_dir: Path,
     """
     try:
         from samia.runtime import contradiction as _con
-        cands = _con.list_supersession_candidates(memory_dir, unresolved_only=True)
+        cands = _con.list_supersession_candidates(
+            memory_dir, unresolved_only=(record_cutoff is None))
     except Exception:
         return {}
     out: dict[str, dict] = {}
     for rec in cands:
+        if record_cutoff is not None:
+            try:
+                cts = parse_record_date(rec.get("ts"))
+            except Exception:
+                cts = None
+            if cts is not None and cts > record_cutoff:
+                continue
+            if rec.get("confirmed") or rec.get("dismissed"):
+                rkey = "confirmed_at" if rec.get("confirmed") else "dismissed_at"
+                try:
+                    rts = parse_record_date(rec.get(rkey))
+                except Exception:
+                    rts = None
+                # If it was resolved by the cutoff, it is not pending then; if
+                # resolved LATER, replay the earlier pending state/status.
+                if rts is not None and rts <= record_cutoff:
+                    continue
+                if rts is None:
+                    continue
         old = str(rec.get("old_id") or "")
         new = str(rec.get("new_id") or "")
-        status = str(rec.get("status") or "candidate")
+        status = str(rec.get("prior_status") or rec.get("status") or "candidate")
         ofn = old if old.endswith(".md") else (f"{old}.md" if old else "")
         nfn = new if new.endswith(".md") else (f"{new}.md" if new else "")
-        ob = _node_bounds_at(memory_dir, ofn, when=None) if ofn else None
-        nb = _node_bounds_at(memory_dir, nfn, when=None) if nfn else None
+        ob = (_node_bounds_at(memory_dir, ofn, when=None,
+                              record_cutoff=record_cutoff) if ofn else None)
+        nb = (_node_bounds_at(memory_dir, nfn, when=None,
+                              record_cutoff=record_cutoff) if nfn else None)
         vals = [b[1] for b in (ob, nb) if b and b[1] is not None]
         if vals:
             conflict_start = max(vals)
@@ -398,13 +438,6 @@ def _pending_actionability_map(memory_dir: Path,
         # Actual overlap ends at the earliest finite end; infinite only when
         # neither side has a finite valid_to.
         conflict_end = min(vts) if vts else None
-        if record_cutoff is not None:
-            try:
-                cts = parse_record_date(rec.get("ts"))
-            except Exception:
-                cts = None
-            if cts is not None and cts > record_cutoff:
-                continue
         if at is not None:
             if conflict_start is not None and at < conflict_start:
                 continue

@@ -177,6 +177,7 @@ def _mark_supersession_candidate(memory_dir: Path, old_id: str,
                 already = rec.get("confirmed") or rec.get("dismissed")
                 if (not already and rec_old == target
                         and (want_new is None or rec.get("new_id") == want_new)):
+                    rec[f"prior_status"] = rec.get("status", "candidate")
                     rec[field] = True
                     rec[f"{field}_at"] = ts
                     rec["status"] = field  # "confirmed" | "dismissed"

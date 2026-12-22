@@ -126,6 +126,83 @@ class TestActionabilityAndDerivedConfidence(unittest.TestCase):
             self.assertEqual(row["derived_confidence"], 0.7)
 
 
+    def test_pending_dismissal_replays_at_earlier_record_cutoff(self):
+        from unittest import mock as _mock
+        from samia.runtime import contradiction as con
+        import datetime as _dt
+        with tempfile.TemporaryDirectory() as tmp:
+            md = _mem(tmp)
+            (md / "nodes" / "a.md").write_text(
+                "---\nname: a\nvalid_from: 2026-09-01\nvalid_to: null\n"
+                "confidence: 0.7\nwritten_at: 2026-09-01T00:00:00Z\n"
+                "---\nHost=A.\n", encoding="utf-8")
+            (md / "nodes" / "b.md").write_text(
+                "---\nname: b\nvalid_from: 2026-09-02\nvalid_to: null\n"
+                "confidence: 0.9\nwritten_at: 2026-09-02T00:00:00Z\n"
+                "---\nHost=B.\n", encoding="utf-8")
+            with _mock.patch(
+                    "samia.runtime.contradiction.store._cfg._now_iso",
+                    return_value="2026-09-02T00:00:00+00:00"):
+                con.record_supersession_candidate(
+                    md, "a.md", "b.md", cosine=0.97, mode="online",
+                    status="deferred-temporal-order")
+            with _mock.patch(
+                    "samia.runtime.contradiction.store._cfg._now_iso",
+                    return_value="2026-09-03T00:00:00+00:00"):
+                self.assertEqual(con.mark_supersession_dismissed(md, "a", "b"), 1)
+            earlier = temporal.query(
+                md, _dt.date(2026, 9, 2), None, None, None, 20,
+                include_derived_confidence=True,
+                record_cutoff=_dt.date(2026, 9, 2))
+            by = {x["node"]: x for x in earlier if "node" in x}
+            self.assertEqual(by["a.md"]["actionability"], "pending_conflict")
+            self.assertIsNone(by["a.md"]["derived_confidence"])
+            self.assertEqual(by["a.md"]["pending_status"],
+                             ["deferred-temporal-order"])
+            later = temporal.query(
+                md, _dt.date(2026, 9, 2), None, None, None, 20,
+                include_derived_confidence=True,
+                record_cutoff=_dt.date(2026, 9, 3))
+            by2 = {x["node"]: x for x in later if "node" in x}
+            self.assertEqual(by2["a.md"]["actionability"], "active")
+            self.assertEqual(by2["a.md"]["derived_confidence"], 0.7)
+
+    def test_backdated_evidence_retirement_replays_preclose_interval(self):
+        from unittest import mock as _mock
+        from samia.core import mcp_server
+        import datetime as _dt
+        with tempfile.TemporaryDirectory() as tmp:
+            md = _mem(tmp)
+            (md / "archive").mkdir()
+            (md / "biomimetic").mkdir()
+            (md / "nodes" / "claim.md").write_text(
+                "---\nname: claim\nvalid_from: 2026-09-01\nvalid_to: null\n"
+                "confidence: 0.5\nevidence: [ev.md]\n"
+                "written_at: 2026-09-01T00:00:00Z\n---\nTarget\n",
+                encoding="utf-8")
+            (md / "nodes" / "ev.md").write_text(
+                "---\nname: ev\nvalid_from: 2026-09-01\nvalid_to: null\n"
+                "confidence: 0.9\nwritten_at: 2026-09-01T00:00:00Z\n"
+                "---\nEvidence A.\n", encoding="utf-8")
+            (md / "nodes" / "replacement.md").write_text(
+                "---\nname: replacement\nvalid_from: 2026-09-02\n"
+                "valid_to: null\nconfidence: 0.1\n"
+                "written_at: 2026-09-03T00:00:00Z\n---\nEvidence B.\n",
+                encoding="utf-8")
+            with _mock.patch(
+                    "samia.core.ia._now_iso",
+                    return_value="2026-09-03T00:00:00+00:00"):
+                mcp_server.memory_confirm_supersession(
+                    md, "ev", valid_to="2026-09-02",
+                    new_id="replacement", db_dir=tmp)
+            get = lambda c: next(
+                x for x in temporal.query(
+                    md, _dt.date(2026, 9, 2), None, None, None, 20,
+                    include_derived_confidence=True, record_cutoff=c)
+                if x.get("node") == "claim.md")
+            self.assertEqual(get(_dt.date(2026, 9, 2))["derived_confidence"], 0.7)
+            self.assertEqual(get(_dt.date(2026, 9, 3))["derived_confidence"], 0.5)
+
     def test_derived_confidence_skips_evidence_written_after_record_cutoff(self):
         import datetime as _dt
         with tempfile.TemporaryDirectory() as tmp:
