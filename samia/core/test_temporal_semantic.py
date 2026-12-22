@@ -126,6 +126,78 @@ class TestActionabilityAndDerivedConfidence(unittest.TestCase):
             self.assertEqual(row["derived_confidence"], 0.7)
 
 
+class TestHistoricalKnowledgeCutoff(unittest.TestCase):
+    def test_six_case_effective_vs_record_cutoff_oracle(self):
+        from unittest import mock as _mock
+        from samia.core import mcp_server
+        with tempfile.TemporaryDirectory() as tmp:
+            md = _mem(tmp)
+            (md / "archive").mkdir()
+            (md / "biomimetic").mkdir()
+            (md / "nodes" / "a.md").write_text(
+                "---\nname: a\ntype: project\nvalid_from: 2026-09-01\n"
+                "valid_to: null\nconfidence: 0.7\n"
+                "written_at: 2026-09-01T00:00:00Z\n---\nHost=A.\n",
+                encoding="utf-8")
+            (md / "nodes" / "b.md").write_text(
+                "---\nname: b\ntype: project\nvalid_from: 2026-09-02\n"
+                "valid_to: null\nconfidence: 0.9\n"
+                "written_at: 2026-09-03T00:00:00Z\n---\nHost=B.\n",
+                encoding="utf-8")
+            with _mock.patch("samia.core.ia._now_iso",
+                             return_value="2026-09-03T00:00:00+00:00"):
+                mcp_server.memory_confirm_supersession(
+                    md, "a", valid_to="2026-09-02", new_id="b",
+                    db_dir=tmp)
+            import datetime as _dt
+            oracle = [
+                (_dt.date(2026, 9, 2), _dt.date(2026, 9, 2), ["a.md"]),
+                (_dt.date(2026, 9, 2), _dt.date(2026, 9, 3), ["b.md"]),
+                (_dt.date(2026, 9, 1), _dt.date(2026, 9, 3), ["a.md"]),
+                (_dt.date(2026, 9, 1), _dt.date(2026, 9, 1), ["a.md"]),
+                (_dt.date(2026, 9, 2), _dt.date(2026, 9, 1), ["a.md"]),
+                (_dt.date(2026, 9, 1), _dt.date(2026, 8, 31), []),
+            ]
+            for eff, cutoff, expected in oracle:
+                out = temporal.query(
+                    md, eff, None, None, None, 20,
+                    include_superseded=True,
+                    include_derived_confidence=True,
+                    record_cutoff=cutoff)
+                got = [x["node"] for x in out if "node" in x]
+                self.assertEqual(got, expected,
+                                 f"effective={eff} cutoff={cutoff}: {out}")
+
+    def test_bounded_competitor_ends_pending_at_finite_valid_to(self):
+        from samia.runtime import contradiction as con
+        import datetime as _dt
+        with tempfile.TemporaryDirectory() as tmp:
+            md = _mem(tmp)
+            (md / "nodes" / "alpha.md").write_text(
+                "---\nname: alpha\nvalid_from: 2026-09-01\nvalid_to: null\n"
+                "confidence: 0.8\n---\nHost=A.\n", encoding="utf-8")
+            (md / "nodes" / "beta.md").write_text(
+                "---\nname: beta\nvalid_from: 2026-10-01\n"
+                "valid_to: 2026-11-01\nconfidence: 0.6\n---\nHost=B.\n",
+                encoding="utf-8")
+            con.record_supersession_candidate(
+                md, "alpha.md", "beta.md", cosine=0.97, mode="online",
+                status="deferred-temporal-order")
+            overlap = temporal.query(
+                md, _dt.date(2026, 10, 15), None, None, None, 20,
+                include_derived_confidence=True)
+            by = {h["node"]: h for h in overlap if "node" in h}
+            self.assertEqual(by["alpha.md"]["actionability"], "pending_conflict")
+            self.assertEqual(by["beta.md"]["actionability"], "pending_conflict")
+            after = temporal.query(
+                md, _dt.date(2026, 11, 15), None, None, None, 20,
+                include_derived_confidence=True)
+            after_nodes = {h["node"]: h for h in after if "node" in h}
+            self.assertEqual(set(after_nodes), {"alpha.md"})
+            self.assertEqual(after_nodes["alpha.md"]["actionability"], "active")
+            self.assertEqual(after_nodes["alpha.md"]["derived_confidence"], 0.8)
+
+
 class TestTemporalSemanticNoIndex(unittest.TestCase):
     """semantic= with NO vector index must fail soft, not SystemExit."""
 

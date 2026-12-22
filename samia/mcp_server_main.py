@@ -89,10 +89,15 @@ def memory_temporal_query(
     top_k: int = 20,
     include_superseded: bool = False,
     include_derived_confidence: bool = False,
+    record_cutoff: str | None = None,
+    record_as_of: str | None = None,
+    known_at: str | None = None,
+    knowledge_cutoff: str | None = None,
+    as_known_at: str | None = None,
 ) -> list[dict[str, Any]]:
     """Bi-temporal query — filter nodes by event-time validity.
 
-    at:          ISO date — facts true on this date
+    at:          ISO date — facts true on this date (effective time)
     since:       ISO date — facts still valid at or after this date
     range_from:  ISO date — start of overlap range
     range_to:    ISO date — end of overlap range
@@ -100,13 +105,20 @@ def memory_temporal_query(
     top_k:       result limit
     include_superseded: include archived historical intervals
     include_derived_confidence: include base + query-time derived confidence
+    record_cutoff / record_as_of / known_at / knowledge_cutoff: record-time lens —
+        only use records/corrections/pending events known by this date
     """
     return _mcps.memory_temporal_query(MEMORY_DIR, at=at, since=since,
                                          range_from=range_from,
                                          range_to=range_to,
                                          semantic=semantic, top_k=top_k,
                                          include_superseded=include_superseded,
-                                         include_derived_confidence=include_derived_confidence)
+                                         include_derived_confidence=include_derived_confidence,
+                                         record_cutoff=record_cutoff,
+                                         record_as_of=record_as_of,
+                                         known_at=known_at,
+                                         knowledge_cutoff=knowledge_cutoff,
+                                         as_known_at=as_known_at)
 
 
 @mcp.tool()

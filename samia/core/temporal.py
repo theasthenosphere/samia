@@ -64,6 +64,41 @@ def iso(d: _dt.date | None) -> str | None:
     return d.isoformat() if d else None
 
 
+def parse_record_date(value) -> _dt.date | None:
+    """Parse a record/transaction time (ISO datetime, numeric epoch, or date)."""
+    if value is None:
+        return None
+    if isinstance(value, _dt.datetime):
+        return value.date()
+    if isinstance(value, _dt.date):
+        return value
+    s = str(value).strip().strip('"\'')
+    if not s or s.lower() in ("null", "none", "~", "0"):
+        return None
+    try:
+        if s.replace(".", "", 1).isdigit():
+            return _dt.datetime.fromtimestamp(
+                float(s), tz=_dt.timezone.utc).date()
+        if "T" in s or " " in s or ":" in s or s.endswith("Z"):
+            dt = _dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
+            if dt.tzinfo is not None:
+                dt = dt.astimezone(_dt.timezone.utc)
+            return dt.date()
+    except (ValueError, OSError, OverflowError):
+        pass
+    return parse_date(s)
+
+
+def _resolve_record_cutoff(record_cutoff=None, record_as_of=None,
+                           known_at=None, knowledge_cutoff=None,
+                           as_known_at=None) -> _dt.date | None:
+    for v in (record_cutoff, record_as_of, known_at,
+              knowledge_cutoff, as_known_at):
+        if v is not None:
+            return parse_record_date(v)
+    return None
+
+
 # split_frontmatter — What: split "---\n<fm>\n---\n<body>" into (fm_lines, body).
 def split_frontmatter(text: str) -> tuple[list[str], str]:
     if not text.startswith("---"):
@@ -314,7 +349,8 @@ def _node_bounds_at(memory_dir: Path, fname: str,
 
 
 def _pending_actionability_map(memory_dir: Path,
-                               at: _dt.date | None = None) -> dict[str, dict]:
+                               at: _dt.date | None = None,
+                               record_cutoff: _dt.date | None = None) -> dict[str, dict]:
     """Map node filename -> unresolved candidate statuses/conflicts.
 
     A pending conflict is scoped to the time window where both claims can be
@@ -344,8 +380,16 @@ def _pending_actionability_map(memory_dir: Path,
         for b in (ob, nb):
             if b and b[2] is not None:
                 vts.append(b[2])
-        # overlap end only if both sides have a closed end; otherwise open.
-        conflict_end = min(vts) if len(vts) == 2 else None
+        # Actual overlap ends at the earliest finite end; infinite only when
+        # neither side has a finite valid_to.
+        conflict_end = min(vts) if vts else None
+        if record_cutoff is not None:
+            try:
+                cts = parse_record_date(rec.get("ts"))
+            except Exception:
+                cts = None
+            if cts is not None and cts > record_cutoff:
+                continue
         if at is not None:
             if conflict_start is not None and at < conflict_start:
                 continue
@@ -366,8 +410,23 @@ def _is_external_evidence_ref(ref: str) -> bool:
         ref.startswith(("urn:", "doi:"))
 
 
+def _node_known_date(memory_dir: Path, fname: str) -> _dt.date | None:
+    """Record-time date when a live node became known (written_at fallback)."""
+    p = _nodes_dir(memory_dir) / fname
+    if not p.exists():
+        return None
+    try:
+        fm_lines, _ = read_node(p)
+    except OSError:
+        return None
+    return parse_record_date(
+        fm_get(fm_lines, "written_at") or fm_get(fm_lines, "last_access")
+        or fm_get(fm_lines, "valid_from"))
+
+
 def derive_confidence(memory_dir: Path, node_name: str,
-                      as_of: _dt.date | None = None) -> dict:
+                      as_of: _dt.date | None = None,
+                      record_cutoff: _dt.date | None = None) -> dict:
     """Derive query-time confidence from immutable base + applicable evidence.
 
     What: keep the node's stored frontmatter confidence immutable; combine it
@@ -413,7 +472,8 @@ def derive_confidence(memory_dir: Path, node_name: str,
         stored = None
 
     when = as_of or _dt.date.today()
-    pending = _pending_actionability_map(memory_dir, at=when)
+    pending = _pending_actionability_map(
+        memory_dir, at=when, record_cutoff=record_cutoff)
     if fname in pending:
         return {"node": fname, "stored_confidence": stored,
                 "derived_confidence": None, "actionability": "pending_conflict",
@@ -542,6 +602,20 @@ def _load_superseded_entries(memory_dir: Path) -> list[dict]:
         halt_date = parse_date(rec.get("halt_ts"))
         vf = parse_date(str(fm.get("valid_from") or "")) or parse_date(str(fm.get("last_access") or "")) or halt_date
         vt = parse_date(str(fm.get("valid_to") or "")) or halt_date
+        pre_vf, pre_vt = vf, None
+        rtxt = rec.get("restore_text")
+        if rtxt:
+            try:
+                rlines, _ = split_frontmatter(str(rtxt))
+                rvf = parse_date(fm_get(rlines, "valid_from"))
+                rvt = parse_date(fm_get(rlines, "valid_to"))
+                if rvf is not None:
+                    pre_vf = rvf
+                pre_vt = rvt
+            except Exception:
+                pass
+        known = parse_record_date(
+            fm.get("written_at") or fm.get("last_access") or fm.get("valid_from"))
         title = str(fm.get("name") or orig_name)
         desc = str(fm.get("description") or "")
         body = str(rec.get("body") or "")
@@ -552,6 +626,10 @@ def _load_superseded_entries(memory_dir: Path) -> list[dict]:
             "body": body,
             "vf": vf,
             "vt": vt,
+            "preclose_vf": pre_vf,
+            "preclose_vt": pre_vt,
+            "record_known": known,
+            "halt_date": parse_date(rec.get("halt_ts")),
             "superseded_by": rec.get("superseded_by"),
             "halt_ts": rec.get("halt_ts"),
             "runtime": fm.get("runtime"),
@@ -568,7 +646,12 @@ def _load_superseded_entries(memory_dir: Path) -> list[dict]:
 def query(memory_dir: Path, at, since, range_pair,
           semantic: str | None, top_k: int,
           include_superseded: bool = False,
-          include_derived_confidence: bool = False) -> list[dict]:
+          include_derived_confidence: bool = False,
+          record_cutoff=None, record_as_of=None, known_at=None,
+          knowledge_cutoff=None, as_known_at=None) -> list[dict]:
+    rc = _resolve_record_cutoff(record_cutoff, record_as_of, known_at,
+                                knowledge_cutoff, as_known_at)
+    include_history = include_superseded or (rc is not None)
     nodes_dir = _nodes_dir(memory_dir)
     semantic_note: str | None = None
     # SemanticPrefilter — What: when a semantic query is given, narrow candidates to the
@@ -598,11 +681,16 @@ def query(memory_dir: Path, at, since, range_pair,
 
     # IntervalFilter — What: apply each supplied filter to a node's [vf, vt] interval;
     #     keep stops as soon as one filter rejects, and the loop halts at top_k matches.
-    pending_map = _pending_actionability_map(memory_dir, at=at)
+    pending_map = _pending_actionability_map(memory_dir, at=at,
+                                             record_cutoff=rc)
     out: list[dict] = []
     for p in candidates:
         if not p.exists():
             continue
+        if rc is not None:
+            known = _node_known_date(memory_dir, p.name)
+            if known is not None and known > rc:
+                continue
         vf, vt, name, _ = load_node_event_time(p)
         if _interval_matches(at, since, range_pair, vf, vt):
             entry = {
@@ -618,34 +706,51 @@ def query(memory_dir: Path, at, since, range_pair,
                 entry["conflicts_with"] = sorted(pinfo["conflicts"])
             else:
                 entry["actionability"] = "active"
+            if rc is not None:
+                entry["record_cutoff"] = iso(rc)
             if include_derived_confidence:
-                dc = derive_confidence(memory_dir, p.name, as_of=at)
+                dc = derive_confidence(memory_dir, p.name, as_of=at,
+                                       record_cutoff=rc)
                 entry["stored_confidence"] = dc.get("stored_confidence")
                 entry["derived_confidence"] = dc.get("derived_confidence")
                 entry["confidence_detail"] = dc
-            if include_superseded:
+            if include_history:
                 entry["status"] = "live"
             out.append(entry)
-            if not include_superseded and len(out) >= top_k:
+            if not include_history and len(out) >= top_k:
                 break
     # SupersededHistory — What: when include_superseded=True, ALSO include closed/retired
     #     nodes from archive/*.superseded.json matching the time window (and lexical overlap
     #     when semantic is given) so point-in-time queries answer "what was true back then".
-    if include_superseded:
+    if include_history:
         q_tokens = [t for t in re.findall(r"[a-z0-9_]+", (semantic or "").lower()) if len(t) >= 2]
         live_entries = [e for e in out if e.get("node")]
         sup_hits: list[tuple[int, dict]] = []
         for rec in _load_superseded_entries(memory_dir):
+            evf, evt = rec["vf"], rec["vt"]
+            status = "superseded"
+            if rc is not None:
+                known = rec.get("record_known")
+                if known is not None and known > rc:
+                    continue
+                halt_d = rec.get("halt_date")
+                if halt_d is not None and rc < halt_d:
+                    # Record-time lens before the correction was recorded: the
+                    # old node was still live with its pre-close validity.
+                    evf = (rec.get("preclose_vf")
+                           if rec.get("preclose_vf") is not None else rec["vf"])
+                    evt = rec.get("preclose_vt")
+                    status = "live"
             # Deduplicate only when the SAME node + SAME interval is already
             # answered by a live (restored) copy; disjoint historical periods
             # must remain independently queryable.
-            rvf, rvt = iso(rec["vf"]), iso(rec["vt"])
+            rvf, rvt = iso(evf), iso(evt)
             if any(e.get("node") == rec["node"]
                    and e.get("valid_from") == rvf
                    and e.get("valid_to") == rvt
                    for e in live_entries):
                 continue
-            if not _interval_matches(at, since, range_pair, rec["vf"], rec["vt"]):
+            if not _interval_matches(at, since, range_pair, evf, evt):
                 continue
             lex_score = 0
             if q_tokens:
@@ -656,10 +761,10 @@ def query(memory_dir: Path, at, since, range_pair,
             sup_entry = {
                 "node": rec["node"],
                 "title": rec["title"],
-                "valid_from": iso(rec["vf"]),
-                "valid_to": iso(rec["vt"]),
-                "status": "superseded",
-                "actionability": "historical",
+                "valid_from": iso(evf),
+                "valid_to": iso(evt),
+                "status": status,
+                "actionability": "historical" if status == "superseded" else "active",
                 "superseded_by": rec["superseded_by"],
                 "halt_ts": rec["halt_ts"],
                 "runtime": rec["runtime"],
@@ -667,8 +772,17 @@ def query(memory_dir: Path, at, since, range_pair,
                 "written_at": rec["written_at"],
                 "episode_seq": rec["episode_seq"],
             }
+            if status == "live":
+                pinfo = pending_map.get(rec["node"])
+                if pinfo:
+                    sup_entry["actionability"] = "pending_conflict"
+                    sup_entry["pending_status"] = sorted(pinfo["statuses"])
+                    sup_entry["conflicts_with"] = sorted(pinfo["conflicts"])
+            if rc is not None:
+                sup_entry["record_cutoff"] = iso(rc)
             if include_derived_confidence:
-                dc = derive_confidence(memory_dir, rec["node"], as_of=at)
+                dc = derive_confidence(memory_dir, rec["node"], as_of=at,
+                                       record_cutoff=rc)
                 sup_entry["stored_confidence"] = dc.get("stored_confidence")
                 sup_entry["derived_confidence"] = dc.get("derived_confidence")
                 sup_entry["confidence_detail"] = dc
