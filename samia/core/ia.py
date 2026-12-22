@@ -736,9 +736,25 @@ def forget_node(memory_dir: Path, node: str, reason: str = "manual",
 
 def _restore_graph_state(memory_dir: Path, rec: dict,
                          db_dir: Optional[str] = None) -> dict:
-    """Replay archive graph_snapshot: edges.db rows, edge_weights pairs, chain links."""
+    """Replay archive graph_snapshot with endpoint revalidation.
+
+    Only restore an edge/weight/chain link when both endpoint node files still
+    exist live, and never overwrite a fresher live edge/weight already present.
+    Rejected entries stay in the archive snapshot and are reported in `skipped`.
+    """
     snap = rec.get("graph_snapshot") or {}
-    out: dict = {"edges_db": None, "edge_weights": None, "chains": None}
+    out: dict = {"edges_db": None, "edge_weights": None, "chains": None,
+                 "skipped": []}
+    nodes_dir = memory_dir / "nodes"
+    try:
+        live = {p.name for p in nodes_dir.glob("*.md")}
+    except OSError:
+        live = set()
+
+    def _fname(x: str) -> str:
+        s = str(x)
+        return s if s.endswith(".md") else f"{s}.md"
+
     edb = snap.get("edges_db") or {}
     rows = edb.get("edges") or []
     node_row = edb.get("node_row")
@@ -753,13 +769,36 @@ def _restore_graph_state(memory_dir: Path, rec: dict,
             conn = _ws.connect(target)
             try:
                 conn.row_factory = sqlite3.Row
-                restored = 0
+                restored = skipped = 0
                 for row in rows:
                     cols = list(row.keys())
                     if not cols:
                         continue
+                    src = row.get("src_node", "")
+                    dst = row.get("dst_node", "")
+                    if _fname(src) not in live or _fname(dst) not in live:
+                        skipped += 1
+                        out["skipped"].append({
+                            "store": "edges_db", "src": src, "dst": dst,
+                            "ref_kind": row.get("ref_kind"),
+                            "reason": "dangling_endpoint",
+                        })
+                        continue
+                    existing = conn.execute(
+                        "SELECT 1 FROM edges WHERE src_node=? AND dst_node=? "
+                        "AND ref_kind=?",
+                        (src, dst, row.get("ref_kind")),
+                    ).fetchone()
+                    if existing is not None:
+                        skipped += 1
+                        out["skipped"].append({
+                            "store": "edges_db", "src": src, "dst": dst,
+                            "ref_kind": row.get("ref_kind"),
+                            "reason": "existing_edge_preserved",
+                        })
+                        continue
                     conn.execute(
-                        f"INSERT OR REPLACE INTO edges ({', '.join(cols)}) "
+                        f"INSERT OR IGNORE INTO edges ({', '.join(cols)}) "
                         f"VALUES ({', '.join('?' for _ in cols)})",
                         tuple(row[c] for c in cols),
                     )
@@ -767,12 +806,12 @@ def _restore_graph_state(memory_dir: Path, rec: dict,
                 if node_row:
                     cols = list(node_row.keys())
                     conn.execute(
-                        f"INSERT OR REPLACE INTO nodes ({', '.join(cols)}) "
+                        f"INSERT OR IGNORE INTO nodes ({', '.join(cols)}) "
                         f"VALUES ({', '.join('?' for _ in cols)})",
                         tuple(node_row[c] for c in cols),
                     )
                 conn.commit()
-                out["edges_db"] = {"restored": restored,
+                out["edges_db"] = {"restored": restored, "skipped": skipped,
                                    "node_row": bool(node_row)}
             finally:
                 conn.close()
@@ -783,9 +822,26 @@ def _restore_graph_state(memory_dir: Path, rec: dict,
         try:
             from . import bio as _bio
             cur = _bio._load_edge_weights(memory_dir)
-            cur.update(ew_snap)
-            _bio._save_edge_weights(memory_dir, cur)
-            out["edge_weights"] = {"restored": len(ew_snap)}
+            added = skipped = 0
+            for key, val in ew_snap.items():
+                parts = key.split("::")
+                if len(parts) != 2 or _fname(parts[0]) not in live or _fname(parts[1]) not in live:
+                    skipped += 1
+                    out["skipped"].append({
+                        "store": "edge_weights", "key": key,
+                        "reason": "dangling_endpoint"})
+                    continue
+                if key in cur:
+                    skipped += 1
+                    out["skipped"].append({
+                        "store": "edge_weights", "key": key,
+                        "reason": "existing_edge_preserved"})
+                    continue
+                cur[key] = val
+                added += 1
+            if added:
+                _bio._save_edge_weights(memory_dir, cur)
+            out["edge_weights"] = {"restored": added, "skipped": skipped}
         except Exception as e:
             out["edge_weights"] = {"error": str(e)}
     chains_snap = snap.get("chains") or {}
@@ -804,42 +860,83 @@ def _restore_graph_state(memory_dir: Path, rec: dict,
                 have_addrs = {str(m.get("addr")) for m in members
                               if isinstance(m, dict) and m.get("addr")}
                 for m in sdata.get("members") or []:
-                    if isinstance(m, dict) and str(m.get("addr")) not in have_addrs:
+                    if not isinstance(m, dict):
+                        continue
+                    mf = str(m.get("file") or "").split("/")[-1]
+                    if mf and _fname(mf) not in live:
+                        out["skipped"].append({
+                            "store": "chains", "chain": cname,
+                            "member": m.get("addr") or mf,
+                            "reason": "dangling_member"})
+                        continue
+                    if str(m.get("addr")) not in have_addrs:
                         members.append(m)
                         if m.get("addr"):
                             have_addrs.add(str(m["addr"]))
                         members_added += 1
                         changed = True
                 data["members"] = members
+                valid_addrs = set()
+                for m in members:
+                    if not isinstance(m, dict) or not m.get("addr"):
+                        continue
+                    mf = str(m.get("file") or "").split("/")[-1]
+                    if mf and _fname(mf) in live:
+                        valid_addrs.add(str(m["addr"]))
                 edges = data.get("edges") or []
+                existing_keys = {
+                    (e.get("from"), e.get("to"), e.get("label"))
+                    for e in edges if isinstance(e, dict)
+                }
                 for e in sdata.get("edges") or []:
-                    if isinstance(e, dict) and e not in edges:
-                        edges.append(e)
-                        edges_added += 1
-                        changed = True
+                    if not isinstance(e, dict):
+                        continue
+                    frm, to = str(e.get("from")), str(e.get("to"))
+                    if frm not in valid_addrs or to not in valid_addrs:
+                        out["skipped"].append({
+                            "store": "chains", "chain": cname,
+                            "from": frm, "to": to,
+                            "reason": "dangling_endpoint"})
+                        continue
+                    ek = (e.get("from"), e.get("to"), e.get("label"))
+                    if ek in existing_keys:
+                        out["skipped"].append({
+                            "store": "chains", "chain": cname,
+                            "from": frm, "to": to,
+                            "reason": "existing_edge_preserved"})
+                        continue
+                    edges.append(e)
+                    existing_keys.add(ek)
+                    edges_added += 1
+                    changed = True
                 data["edges"] = edges
                 if changed:
                     _chain.save_chain(chains_dir, cname, data)
                     touched += 1
             out["chains"] = {"chains_touched": touched,
                              "members_restored": members_added,
-                             "edges_restored": edges_added}
+                             "edges_restored": edges_added,
+                             "skipped": sum(1 for x in out["skipped"]
+                                            if x.get("store") == "chains")}
         except Exception as e:
             out["chains"] = {"error": str(e)}
     return out
 
 
 def restore_node(memory_dir: Path, node_id: str,
-                 db_dir: Optional[str] = None) -> dict:
+                 db_dir: Optional[str] = None,
+                 rollback_date: Optional[str] = None) -> dict:
     """FEAT-2026-06-07 P3a — un-forget a superseded node from its archive.
 
-    Symmetric to thaw, but for a supersession-purge (online auto or operator-confirmed):
-    locate archive/<id>.superseded.json,
-    re-create nodes/<name>.md byte-exact from the stored raw text, un-tombstone its vector
-    entry (so recall includes it again), stamp restore_ts on the archive record, log a
-    'restore' IA event, and append a {id, reason:"restore", ts} forgotten-log line. Edges are
-    NOT replayed — they re-accrue naturally from subsequent co-activation on the clean web
-    (consistent with the P2 salvage philosophy). Returns a status dict.
+    Default restore is RECORD PRESERVATION: recreates the node with its closed
+    historical validity interval, un-tombstones its vector entry, restores the
+    still-valid archived graph edges (endpoint-revalidated), stamps restore_ts,
+    logs a restore event. It does NOT make the old claim current again.
+
+    Passing an explicit ISO `rollback_date` authorizes a NEW effective validity
+    interval starting on that date (valid_to null) for the restored live node,
+    while the archive keeps the original closed historical interval. The
+    original confidence/frontmatter fields are preserved in both modes.
     """
     archive = memory_dir / "archive"
     nodes = memory_dir / "nodes"
@@ -861,18 +958,54 @@ def restore_node(memory_dir: Path, node_id: str,
         return {"restored": False, "node": node_id,
                 "skipped": f"already restored at {rec['restore_ts']}"}
 
+    from . import temporal as _temporal
+    rb = None
+    if rollback_date is not None:
+        rb_d = _temporal.parse_date(str(rollback_date))
+        if rb_d is None:
+            return {"restored": False, "node": node_id,
+                    "error": f"invalid rollback_date: {rollback_date!r}"}
+        rb = rb_d.isoformat()
+
     name = rec["original_name"]
     nodes.mkdir(parents=True, exist_ok=True)
-    # Prefer the pre-close restore_text (reopens validity); then byte-exact halt text;
-    # then re-serialize. original_text stays the closed historical snapshot for queries.
-    if rec.get("restore_text") is not None:
-        (nodes / f"{name}.md").write_text(rec["restore_text"], encoding="utf-8")
+    out_path = nodes / f"{name}.md"
+    if rb is not None:
+        base_text = (rec.get("restore_text") if rec.get("restore_text") is not None
+                     else rec.get("original_text"))
+        if base_text is not None:
+            out_path.write_text(base_text, encoding="utf-8")
+        else:
+            out_path.write_text(
+                _fm.serialize(rec["frontmatter_at_halt"], rec["frontmatter_order"],
+                              rec["body"]), encoding="utf-8")
+        try:
+            _temporal.set_valid(memory_dir, f"{name}.md", rb, "null")
+        except Exception:
+            pass
+        # Time-specific rollback: close the live successor on the same approved
+        # date so old/new do not remain simultaneously current afterward.
+        sup = rec.get("superseded_by")
+        if sup:
+            sup_fname = str(sup) if str(sup).endswith(".md") else f"{sup}.md"
+            sup_path = nodes / sup_fname
+            if sup_path.exists():
+                try:
+                    cur_vt = _temporal.parse_date(
+                        str(_temporal.show(memory_dir, sup_fname).get("valid_to") or ""))
+                    if cur_vt is None or cur_vt > rb_d:
+                        _temporal.set_valid(memory_dir, sup_fname, None, rb)
+                except Exception:
+                    pass
     elif rec.get("original_text") is not None:
-        (nodes / f"{name}.md").write_text(rec["original_text"], encoding="utf-8")
+        # Default record restoration: closed historical interval preserved.
+        out_path.write_text(rec["original_text"], encoding="utf-8")
+    elif rec.get("restore_text") is not None:
+        out_path.write_text(rec["restore_text"], encoding="utf-8")
     else:
-        (nodes / f"{name}.md").write_text(
-            _fm.serialize(rec["frontmatter_at_halt"], rec["frontmatter_order"], rec["body"]),
-            encoding="utf-8")
+        out_path.write_text(
+            _fm.serialize(rec["frontmatter_at_halt"], rec["frontmatter_order"],
+                          rec["body"]), encoding="utf-8")
 
     # Un-tombstone the vector entry so recall re-admits the restored node.
     vec_stat: dict = {}
@@ -883,18 +1016,26 @@ def restore_node(memory_dir: Path, node_id: str,
         vec_stat = {"error": str(e)}
 
     graph_stat = _restore_graph_state(memory_dir, rec, db_dir=db_dir)
+    if graph_stat.get("skipped"):
+        rec["restore_skipped_graph"] = graph_stat["skipped"]
 
     rec["restore_ts"] = _now_iso()
+    if rb is not None:
+        rec["rollback_date"] = rb
     fp.write_text(json.dumps(rec, indent=2) + "\n", encoding="utf-8")
 
-    _log_event(memory_dir, {"event": "restore", "node": name,
-                            "address": rec.get("node_id")})
+    ev = {"event": "restore", "node": name, "address": rec.get("node_id")}
+    if rb is not None:
+        ev["rollback_date"] = rb
+    _log_event(memory_dir, ev)
     _append_forgotten_log(memory_dir, f"{name}.md", "restore")
     return {"restored": True, "node": f"{name}.md",
             "file": f"nodes/{name}.md", "vector": vec_stat,
+            "rollback_date": rb,
             "edges_db": graph_stat.get("edges_db"),
             "edge_weights": graph_stat.get("edge_weights"),
-            "chains": graph_stat.get("chains")}
+            "chains": graph_stat.get("chains"),
+            "skipped_graph": graph_stat.get("skipped") or []}
 
 
 def detect_wrong_deletion(memory_dir: Path, new_node_id: str) -> dict:

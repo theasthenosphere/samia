@@ -178,7 +178,7 @@ class TestRestoreNode(unittest.TestCase):
             fl = (md / "biomimetic" / "forgotten_log.jsonl").read_text().splitlines()
             self.assertTrue(any(json.loads(line)["reason"] == "restore" for line in fl))
 
-    def test_restore_reopens_validity_and_restores_chain_membership(self):
+    def test_restore_preserves_closed_validity_and_restores_chain_membership(self):
         with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as edb:
             md = _mem(tmp)
             original = (md / "nodes" / "B.md").read_text(encoding="utf-8")
@@ -198,14 +198,66 @@ class TestRestoreNode(unittest.TestCase):
             arc = json.loads((md / "archive" / "B.superseded.json").read_text())
             self.assertEqual(arc["frontmatter_at_halt"]["valid_to"], "2026-03-01")
             self.assertTrue(ia.restore_node(md, "B", db_dir=edb)["restored"])
-            self.assertEqual(
-                (md / "nodes" / "B.md").read_text(encoding="utf-8"), original)
-            self.assertIn(temporal.show(md, "B.md")["valid_to"], ("null", None))
+            # default restore preserves closed historical validity.
+            self.assertEqual(temporal.show(md, "B.md")["valid_to"], "2026-03-01")
             cdata = chain.load_chain(md / "chains", "c1")
             self.assertTrue(any(m.get("addr") == "B-1"
                                 for m in cdata.get("members", [])))
             self.assertTrue(any(e.get("to") == "B-1"
                                 for e in cdata.get("edges", [])))
+
+    def test_restore_explicit_rollback_date_opens_new_interval(self):
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as edb:
+            md = _mem(tmp)
+            original = (md / "nodes" / "B.md").read_text(encoding="utf-8")
+            temporal.set_valid(md, "B.md", None, "2026-03-01")
+            ia.forget_node(md, "B", reason="supersede", db_dir=edb,
+                           superseded_by="new.md", restore_text=original)
+            res = ia.restore_node(md, "B", db_dir=edb,
+                                  rollback_date="2026-04-01")
+            self.assertTrue(res["restored"])
+            info = temporal.show(md, "B.md")
+            self.assertEqual(info["valid_from"], "2026-04-01")
+            self.assertEqual(info["valid_to"], "null")
+
+    def test_restore_graph_revalidates_endpoints(self):
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as edb:
+            md = _mem(tmp)
+            original = (md / "nodes" / "B.md").read_text(encoding="utf-8")
+            conn = web_store.connect(db_dir=edb)
+            web_store.upsert_edge(conn, "A.md", "B.md", 0.9)
+            conn.commit(); conn.close()
+            chain.save_chain(md / "chains", "c1", {
+                "name": "c1",
+                "members": [
+                    {"file": "nodes/A.md", "addr": "A-1"},
+                    {"file": "nodes/B.md", "addr": "B-1"},
+                ],
+                "edges": [{"from": "A-1", "to": "B-1", "label": "follows",
+                           "valid_from": "2026-01-01", "valid_to": None,
+                           "confidence": 1.0}],
+            })
+            ia.forget_node(md, "B", reason="supersede", db_dir=edb,
+                           superseded_by="new.md", restore_text=original)
+            # Remove counterpart A + cascade its graph before restoring B.
+            (md / "nodes" / "A.md").unlink()
+            ia.forget_node(md, "A", reason="manual", db_dir=edb)
+            res = ia.restore_node(md, "B", db_dir=edb)
+            self.assertTrue(res["restored"])
+            # No dangling A-B edge/weight/chain-edge recreated.
+            w = json.loads((md / "biomimetic" / "edge_weights.json").read_text())
+            self.assertNotIn("A.md::B.md", w)
+            c2 = sqlite3.connect(web_store._db_path(edb))
+            rows = c2.execute(
+                "SELECT src_node,dst_node FROM edges WHERE src_node='A.md' "
+                "OR dst_node='A.md' OR src_node='B.md' OR dst_node='B.md'"
+            ).fetchall()
+            c2.close()
+            self.assertEqual(rows, [])
+            cdata = chain.load_chain(md / "chains", "c1")
+            self.assertFalse(any(e.get("from") == "A-1" and e.get("to") == "B-1"
+                                 for e in cdata.get("edges", [])))
+            self.assertTrue(res.get("skipped_graph"))
 
     def test_restore_idempotent_after_first(self):
         with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as edb:

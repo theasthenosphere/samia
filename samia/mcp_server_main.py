@@ -405,12 +405,14 @@ def memory_dismiss_supersession(old_id: str,
 
 
 @mcp.tool()
-def memory_restore_node(node_id: str) -> dict[str, Any]:
-    """Un-forget a superseded node from its archive: re-create nodes/<id>.md
-    byte-exact from archive/<id>.superseded.json, un-tombstone its vector entry,
-    log a restore event. The operator/self-healing reversibility surface for an
-    online auto-supersede or a confirmed supersession that turned out wrong."""
-    return _mcps.memory_restore_node(MEMORY_DIR, node_id)
+def memory_restore_node(node_id: str,
+                        rollback_date: str | None = None) -> dict[str, Any]:
+    """Un-forget a superseded node from its archive: recreate nodes/<id>.md
+    with its preserved closed validity and graph edges, un-tombstone its vector
+    entry, log a restore event. Pass an explicit rollback_date to create a new
+    effective validity interval starting on that approved date."""
+    return _mcps.memory_restore_node(MEMORY_DIR, node_id,
+                                     rollback_date=rollback_date)
 
 
 # ---------------------------------------------------------------------------

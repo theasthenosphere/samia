@@ -389,6 +389,57 @@ def _node_valid_from(memory_dir: Path, node: str):
     return None
 
 
+def _node_confidence(memory_dir: Path, node: str):
+    """Read a node's frontmatter confidence as float (None if absent/unparseable)."""
+    fname = node if node.endswith(".md") else f"{node}.md"
+    p = _nodes_dir(memory_dir) / fname
+    if not p.exists():
+        return None
+    try:
+        from .. import frontmatter as _fm
+        parsed, _ = _fm.parse(p.read_text(encoding="utf-8"))
+        if parsed is not None:
+            raw = parsed[0].get("confidence")
+            if raw is not None:
+                return float(raw)
+    except Exception:
+        pass
+    return None
+
+
+def _node_explicit_supersedes(memory_dir: Path, new_node: str,
+                              old_fname: str) -> bool:
+    """True iff the new write explicitly names old_fname via correction_of/supersedes."""
+    fname = new_node if new_node.endswith(".md") else f"{new_node}.md"
+    p = _nodes_dir(memory_dir) / fname
+    if not p.exists():
+        return False
+    old_stem = old_fname[:-3] if old_fname.endswith(".md") else old_fname
+    try:
+        from .. import frontmatter as _fm
+        parsed, _ = _fm.parse(p.read_text(encoding="utf-8"))
+        if parsed is None:
+            return False
+        fm = parsed[0]
+        targets = []
+        for key in ("correction_of", "supersedes"):
+            val = fm.get(key)
+            if isinstance(val, list):
+                targets.extend(val)
+            elif val is not None:
+                targets.append(val)
+        for t in targets:
+            ts = str(t).strip()
+            if not ts:
+                continue
+            stem = ts[:-3] if ts.endswith(".md") else ts
+            if ts == old_fname or stem == old_stem or Path(ts).name == old_fname:
+                return True
+    except Exception:
+        pass
+    return False
+
+
 def _salience_guards_supersede(memory_dir: Path, old_fname: str) -> bool:
     """True iff the P3 salience guard protects old_fname from online auto-supersede.
 
@@ -477,6 +528,7 @@ def _online_supersede(memory_dir: Path, new_node: str, text: str,
     from samia.core import mcp_server as _pkg
     new_subject = _pkg._node_subject(memory_dir, new_fname)
     new_vf = _pkg._node_valid_from(memory_dir, new_fname)
+    new_conf = _pkg._node_confidence(memory_dir, new_fname)
     auto_bar = _con.auto_cosine_threshold()
     today = _dt.date.today().isoformat()
     for c in cands:
@@ -488,12 +540,38 @@ def _online_supersede(memory_dir: Path, new_node: str, text: str,
         same_subject = bool(new_subject) and (
             _pkg._node_subject(memory_dir, old_fname) == new_subject)
         old_vf = _pkg._node_valid_from(memory_dir, old_fname)
+        old_conf = _pkg._node_confidence(memory_dir, old_fname)
+        explicit = _pkg._node_explicit_supersedes(
+            memory_dir, new_fname, old_fname)
         # Event-time guard: a late-arriving record whose valid_from is earlier
         # than an existing candidate is NOT a successor — never let it retire
-        # the newer fact. Record it for review in chronological orientation.
+        # the newer fact.
         incoming_is_older = (
             new_vf is not None and old_vf is not None and new_vf < old_vf)
-        if cosine >= auto_bar and same_subject and not incoming_is_older:
+        same_date = (
+            new_vf is not None and old_vf is not None and new_vf == old_vf)
+        can_auto = False
+        defer_status = None
+        rec_old, rec_new = old_fname, new_fname
+        if cosine >= auto_bar and same_subject:
+            if incoming_is_older:
+                defer_status = "deferred-temporal-order"
+                rec_old, rec_new = new_fname, old_fname
+            elif same_date:
+                if explicit and new_conf is not None and old_conf is not None \
+                        and new_conf != old_conf:
+                    can_auto = new_conf > old_conf
+                    if not can_auto:
+                        rec_old, rec_new = new_fname, old_fname
+                else:
+                    # Same event-time: unknown/equal confidence is incomparable.
+                    defer_status = "unresolved-temporal-tie"
+            elif explicit:
+                can_auto = True
+            else:
+                # High similarity alone is not evidence of a contradiction/supersession.
+                defer_status = "deferred-no-supersession-evidence"
+        if can_auto:
             # Salience protects preservation (archive/restore), not current truth:
             # retire the obsolete claim so both conflicting facts are not served as current.
             # EXACT case → auto-supersede now via the RESTORABLE forget path.
@@ -528,16 +606,13 @@ def _online_supersede(memory_dir: Path, new_node: str, text: str,
                 {"old_id": old_fname, "cosine": cosine, "valid_to": vt,
                  "cascade": cascade})
         else:
-            # WEAKER hit → record for the passive judge; nothing deleted.
-            # If a high-sim incoming write is OLDER than the candidate, record
-            # the pair chronologically (older write = old_id) so a later
-            # confirm retires the stale record, not the newer fact.
-            rec_old, rec_new = old_fname, new_fname
-            if cosine >= auto_bar and same_subject and incoming_is_older:
-                rec_old, rec_new = new_fname, old_fname
+            # WEAKER / ambiguous / deferred / late-arriving hit -> record only.
+            kwargs = {}
+            if defer_status:
+                kwargs["status"] = defer_status
             _con.record_supersession_candidate(
                 memory_dir, rec_old, rec_new, cosine=cosine,
-                jaccard=c.get("jaccard"), mode="online")
+                jaccard=c.get("jaccard"), mode="online", **kwargs)
             result["recorded"].append({"old_id": rec_old, "cosine": cosine})
     return result
 
@@ -801,19 +876,23 @@ def memory_correct_node(
 
 
 def memory_restore_node(memory_dir: Path, node_id: str,
-                        db_dir: str | None = None) -> dict[str, Any]:
+                        db_dir: str | None = None,
+                        rollback_date: str | None = None) -> dict[str, Any]:
     """Un-forget a superseded node from its archive (R4 — over ia.restore_node).
 
-    What: thin wrapper over ia.restore_node — re-creates nodes/<id>.md byte-exact
-          from archive/<id>.superseded.json, reopens its pre-supersession
-          validity, restores snapshot edges, un-tombstones its vector entry,
-          stamps restore_ts, logs a restore event.
+    What: thin wrapper over ia.restore_node — recreates nodes/<id>.md from
+          archive/<id>.superseded.json, revalidates/restores archived graph
+          edges, un-tombstones its vector entry, stamps restore_ts.
+          Default preserves the closed historical validity interval; an
+          explicit ISO `rollback_date` creates a new effective interval
+          starting on that approved rollback date.
     Why:  Q4 OVERRIDE — auto-supersede is acceptable ONLY because it is reversible.
           This is the operator/self-healing un-forget surface for an online
           auto-supersede or a confirmed supersession that turned out wrong.
     """
     from .. import ia as _ia
-    return _ia.restore_node(memory_dir, node_id, db_dir=db_dir)
+    return _ia.restore_node(memory_dir, node_id, db_dir=db_dir,
+                            rollback_date=rollback_date)
 
 
 # --------------------------------------------------------------------------

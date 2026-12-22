@@ -141,6 +141,8 @@ from .write import (  # noqa: F401
     _register_ring_and_salience,
     _node_subject,
     _node_valid_from,
+    _node_confidence,
+    _node_explicit_supersedes,
     _salience_guards_supersede,
     _online_supersede,
 )

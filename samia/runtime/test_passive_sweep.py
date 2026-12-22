@@ -191,8 +191,6 @@ class TestConfirmedAutoSupersedeRestorable(unittest.TestCase):
     def test_confirmed_supersedes_loser_and_restore_round_trips(self):
         with tempfile.TemporaryDirectory() as tmp, _enable():
             md = _mem(tmp, n=2)
-            original_node_0 = (md / "nodes" / "node_0.md").read_text(
-                encoding="utf-8")
             # node_0 valid_from 2026-01-01 (OLDER -> loser); node_1 2026-01-02.
             # The sweep processes node_0 first; its candidate is node_1, the
             # judge confirms; _pick_superseded retires the OLDER one (node_0).
@@ -229,13 +227,13 @@ class TestConfirmedAutoSupersedeRestorable(unittest.TestCase):
             self.assertTrue(any(r["mode"] == "passive" and r["confirmed"]
                                 and r["old_id"] == "node_0.md" for r in recs))
 
-            # RESTORABLE: restore_node reopens validity and re-creates node_0
-            # byte-exact as it was BEFORE the supersession close.
+            # RESTORABLE: default restore preserves the archived closed interval
+            # and recreates node_0 byte-exact from the archived halt text.
             res = ia.restore_node(md, "node_0")
             self.assertTrue(res["restored"])
             self.assertTrue((md / "nodes" / "node_0.md").exists())
             restored = (md / "nodes" / "node_0.md").read_text(encoding="utf-8")
-            self.assertEqual(restored, original_node_0)
+            self.assertEqual(restored, arc_rec["original_text"])
 
 
 # ---------------------------------------------------------------------------
@@ -363,6 +361,36 @@ class TestPassiveCloseDateHistorical(unittest.TestCase):
             recs = con.list_supersession_candidates(md)
             self.assertTrue(any(r.get("status") == "unresolved-temporal-tie"
                                 for r in recs))
+
+    def test_equal_date_missing_vs_present_confidence_deferred(self):
+        with tempfile.TemporaryDirectory() as tmp, _enable():
+            md = _mem(tmp, n=2)
+            (md / "nodes" / "node_0.md").write_text(
+                "---\nname: node_0\naddress: node_0\nvalid_from: 2026-02-01\n"
+                "confidence: 0.95\n---\nbody of node 0 shared overlapping words here today\n",
+                encoding="utf-8")
+            (md / "nodes" / "node_1.md").write_text(
+                "---\nname: node_1\naddress: node_1\nvalid_from: 2026-02-01\n"
+                "---\nbody of node 1 shared overlapping words here today\n",
+                encoding="utf-8")
+
+            def finder(text, *a, **k):
+                if "node 0" in text:
+                    return [{"node_id": "node_1.md", "title": "x", "score": 0.97}]
+                if "node 1" in text:
+                    return [{"node_id": "node_0.md", "title": "x", "score": 0.97}]
+                return []
+
+            def judge(text, cands):
+                return [{"existing_claim_id": cands[0]["node_id"],
+                         "confidence": 0.99, "explanation": "tie"}]
+
+            f_p, j_p = _patch_finder_judge(finder, judge)
+            with f_p, j_p:
+                out = con.passive_sweep(md, budget=10)
+            self.assertEqual(out["superseded"], 0)
+            self.assertTrue((md / "nodes" / "node_0.md").exists())
+            self.assertTrue((md / "nodes" / "node_1.md").exists())
 
     def test_close_uses_successor_valid_from_for_history(self):
         import datetime as _dt

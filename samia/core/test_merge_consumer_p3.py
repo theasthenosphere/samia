@@ -371,6 +371,7 @@ class TestOnlineSupersedeSalienceGuard(unittest.TestCase):
                 encoding="utf-8")
             (md / "nodes" / "new.md").write_text(
                 "---\nname: new\nsubject: topic-z\nsalience: 0.1\n"
+                "correction_of: old.md\n"
                 "---\nthe shared claim text about topic z here\n",
                 encoding="utf-8")
 

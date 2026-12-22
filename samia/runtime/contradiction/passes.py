@@ -154,10 +154,11 @@ def _temporal_defer_reason(memory_dir: Path, loser: str, winner: str) -> Optiona
     same_date = ((loser_vf is None and winner_vf is None)
                  or (loser_vf is not None and winner_vf is not None
                      and loser_vf == winner_vf))
-    same_conf = ((ca is None and cb is None)
-                 or (ca is not None and cb is not None and ca == cb))
-    if same_date and same_conf:
-        return "unresolved-temporal-tie"
+    if same_date:
+        # Same event-time: confidence is comparable only when BOTH present;
+        # equal or partially-missing confidence is an unresolved tie.
+        if ca is None or cb is None or ca == cb:
+            return "unresolved-temporal-tie"
     return None
 
 

@@ -271,8 +271,6 @@ def _load_superseded_entries(memory_dir: Path) -> list[dict]:
             rec = json.loads(p.read_text(encoding="utf-8"))
         except Exception:
             continue
-        if rec.get("restore_ts"):
-            continue  # restored node is live again; archive is no longer a retired claim
         fm = rec.get("frontmatter_at_halt")
         if not isinstance(fm, dict):
             fm = {}
@@ -359,8 +357,11 @@ def query(memory_dir: Path, at, since, range_pair,
     #     when semantic is given) so point-in-time queries answer "what was true back then".
     if include_superseded:
         q_tokens = [t for t in re.findall(r"[a-z0-9_]+", (semantic or "").lower()) if len(t) >= 2]
+        live_node_names = {e.get("node") for e in out if e.get("node")}
         sup_hits: list[tuple[int, dict]] = []
         for rec in _load_superseded_entries(memory_dir):
+            if rec["node"] in live_node_names:
+                continue  # live restored copy already answered for this name/window
             if not _interval_matches(at, since, range_pair, rec["vf"], rec["vt"]):
                 continue
             lex_score = 0
