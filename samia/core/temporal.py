@@ -259,6 +259,170 @@ def successor_close_date(memory_dir: Path, loser: str, winner: str,
     return iso(candidate)
 
 
+def _pending_actionability_map(memory_dir: Path) -> dict[str, dict]:
+    """Map node filename -> unresolved candidate statuses/conflicts (fail-soft)."""
+    try:
+        from samia.runtime import contradiction as _con
+        cands = _con.list_supersession_candidates(memory_dir, unresolved_only=True)
+    except Exception:
+        return {}
+    out: dict[str, dict] = {}
+    for rec in cands:
+        old = str(rec.get("old_id") or "")
+        new = str(rec.get("new_id") or "")
+        status = str(rec.get("status") or "candidate")
+        ofn = old if old.endswith(".md") else (f"{old}.md" if old else "")
+        nfn = new if new.endswith(".md") else (f"{new}.md" if new else "")
+        for me, other in ((ofn, nfn), (nfn, ofn)):
+            if not me:
+                continue
+            slot = out.setdefault(me, {"statuses": set(), "conflicts": set()})
+            slot["statuses"].add(status)
+            if other:
+                slot["conflicts"].add(other)
+    return out
+
+
+def derive_confidence(memory_dir: Path, node_name: str,
+                      as_of: _dt.date | None = None) -> dict:
+    """Derive query-time confidence from immutable base + applicable evidence.
+
+    What: keep the node's stored frontmatter confidence immutable; combine it
+          with unique evidence-node confidences whose own validity interval
+          contains `as_of` and which are not pending unresolved conflicts.
+          External/URI evidence contributes as a provenance-only support entry.
+          Pending-conflict nodes return derived_confidence=None with
+          actionability="pending_conflict" (hard actionability gate).
+    Why:  arbitration confidence must be a function of evidence applicable at the
+          query time, not just a mutable scalar baked at write time.
+    """
+    fname = node_name if node_name.endswith(".md") else f"{node_name}.md"
+    stem = fname[:-3]
+    fm: dict = {}
+    live_path = _nodes_dir(memory_dir) / fname
+    try:
+        if live_path.exists():
+            parsed, _ = _parse_text(live_path.read_text(encoding="utf-8"))
+            if parsed is not None:
+                fm = dict(parsed[0])
+        else:
+            arc_dir = memory_dir / "archive"
+            if arc_dir.exists():
+                cands = []
+                for p in sorted(arc_dir.glob("*.superseded.json")):
+                    try:
+                        r = __import__("json").loads(p.read_text(encoding="utf-8"))
+                    except Exception:
+                        continue
+                    if str(r.get("original_name") or "") == stem:
+                        cands.append(r)
+                if cands:
+                    cands.sort(key=lambda r: (str(r.get("halt_ts") or ""),
+                                              int(r.get("archive_version") or 0)))
+                    fm = dict(cands[-1].get("frontmatter_at_halt") or {})
+    except Exception:
+        fm = {}
+
+    raw_base = fm.get("confidence")
+    try:
+        stored = float(raw_base) if raw_base is not None and str(raw_base) != "" else None
+    except (TypeError, ValueError):
+        stored = None
+
+    pending = _pending_actionability_map(memory_dir)
+    if fname in pending:
+        return {"node": fname, "stored_confidence": stored,
+                "derived_confidence": None, "actionability": "pending_conflict",
+                "pending_status": sorted(pending[fname]["statuses"]),
+                "conflicts_with": sorted(pending[fname]["conflicts"]),
+                "evidence_used": [], "evidence_skipped": []}
+
+    when = as_of or _dt.date.today()
+    ev_raw = fm.get("evidence")
+    ev_list = list(ev_raw) if isinstance(ev_raw, list) else (
+        [ev_raw] if isinstance(ev_raw, str) and ev_raw.strip() else [])
+    vals: list[tuple[str, float, float]] = []
+    if stored is not None:
+        vals.append(("base", 1.0, stored))
+    used: list[dict] = []
+    skipped: list[dict] = []
+    seen: set[str] = set()
+    for ev in ev_list:
+        ev_s = str(ev).strip()
+        if not ev_s or ev_s in seen:
+            continue
+        seen.add(ev_s)
+        ev_fname = Path(ev_s).name
+        if not ev_fname.endswith(".md"):
+            ev_fname += ".md"
+        ev_path = _nodes_dir(memory_dir) / ev_fname
+        if ev_path.exists():
+            if ev_fname in pending:
+                skipped.append({"evidence": ev_s, "reason": "pending_conflict"})
+                continue
+            try:
+                parsed, _ = _parse_text(ev_path.read_text(encoding="utf-8"))
+                ev_fm = dict(parsed[0]) if parsed is not None else {}
+            except Exception:
+                ev_fm = {}
+            ev_vf = parse_date(str(ev_fm.get("valid_from") or ""))
+            ev_vt = parse_date(str(ev_fm.get("valid_to") or ""))
+            if not interval_contains(when, ev_vf, ev_vt):
+                skipped.append({"evidence": ev_s, "reason": "not_valid_at_as_of"})
+                continue
+            try:
+                ec = (float(ev_fm.get("confidence"))
+                      if ev_fm.get("confidence") is not None else 0.5)
+            except (TypeError, ValueError):
+                ec = 0.5
+            vals.append((ev_fname, 1.0, max(0.0, min(1.0, ec))))
+            used.append({"evidence": ev_s, "confidence": ec})
+        else:
+            # External provenance pointer: independent support at neutral weight.
+            vals.append((ev_s, 0.25, 0.5))
+            used.append({"evidence": ev_s, "confidence": 0.5,
+                         "kind": "external_provenance"})
+    if vals:
+        wsum = sum(w for _, w, _ in vals)
+        derived = round(sum(w * v for _, w, v in vals) / wsum, 4)
+    else:
+        derived = None
+    return {"node": fname, "stored_confidence": stored,
+            "derived_confidence": derived, "actionability": "active",
+            "as_of": iso(when), "evidence_used": used,
+            "evidence_skipped": skipped}
+
+
+def _parse_text(text: str):
+    """Parse frontmatter text (tolerates a node with no frontmatter)."""
+    lines, body = split_frontmatter(text)
+    if not lines:
+        return None, text
+    fm = {}
+    order = []
+    for ln in lines:
+        if ":" not in ln:
+            continue
+        k, _, v = ln.partition(":")
+        k = k.strip()
+        raw = v.strip()
+        if raw.lower() in ("null", "none", "~"):
+            val = "null"
+        elif raw.lower() in ("true", "false"):
+            val = raw.lower() == "true"
+        elif raw.startswith("[") and raw.endswith("]"):
+            inner = raw[1:-1].strip()
+            val = [x.strip() for x in inner.split(",") if x.strip()] if inner else []
+        else:
+            try:
+                val = float(raw) if "." in raw else int(raw)
+            except ValueError:
+                val = raw
+        fm[k] = val
+        order.append(k)
+    return (fm, order), body
+
+
 def _load_superseded_entries(memory_dir: Path) -> list[dict]:
     """Read archive/*.superseded.json entries for historical bitemporal recall."""
     import json
@@ -305,7 +469,8 @@ def _load_superseded_entries(memory_dir: Path) -> list[dict]:
 #     `range_pair` overlap), optionally pre-narrowing candidates by semantic recall.
 def query(memory_dir: Path, at, since, range_pair,
           semantic: str | None, top_k: int,
-          include_superseded: bool = False) -> list[dict]:
+          include_superseded: bool = False,
+          include_derived_confidence: bool = False) -> list[dict]:
     nodes_dir = _nodes_dir(memory_dir)
     semantic_note: str | None = None
     # SemanticPrefilter — What: when a semantic query is given, narrow candidates to the
@@ -335,6 +500,7 @@ def query(memory_dir: Path, at, since, range_pair,
 
     # IntervalFilter — What: apply each supplied filter to a node's [vf, vt] interval;
     #     keep stops as soon as one filter rejects, and the loop halts at top_k matches.
+    pending_map = _pending_actionability_map(memory_dir)
     out: list[dict] = []
     for p in candidates:
         if not p.exists():
@@ -347,6 +513,18 @@ def query(memory_dir: Path, at, since, range_pair,
                 "valid_from": iso(vf),
                 "valid_to": iso(vt),
             }
+            pinfo = pending_map.get(p.name)
+            if pinfo:
+                entry["actionability"] = "pending_conflict"
+                entry["pending_status"] = sorted(pinfo["statuses"])
+                entry["conflicts_with"] = sorted(pinfo["conflicts"])
+            else:
+                entry["actionability"] = "active"
+            if include_derived_confidence:
+                dc = derive_confidence(memory_dir, p.name, as_of=at)
+                entry["stored_confidence"] = dc.get("stored_confidence")
+                entry["derived_confidence"] = dc.get("derived_confidence")
+                entry["confidence_detail"] = dc
             if include_superseded:
                 entry["status"] = "live"
             out.append(entry)
@@ -385,6 +563,7 @@ def query(memory_dir: Path, at, since, range_pair,
                     "valid_from": iso(rec["vf"]),
                     "valid_to": iso(rec["vt"]),
                     "status": "superseded",
+                    "actionability": "historical",
                     "superseded_by": rec["superseded_by"],
                     "halt_ts": rec["halt_ts"],
                     "runtime": rec["runtime"],

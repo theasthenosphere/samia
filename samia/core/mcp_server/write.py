@@ -583,6 +583,13 @@ def _online_supersede(memory_dir: Path, new_node: str, text: str,
             except Exception:
                 vt = valid_to or today
             old_path = _nodes_dir(memory_dir) / old_fname
+            from .. import ia as _ia
+            residuals: list[str] = []
+            try:
+                residuals = _ia.preserve_unaffected_subclaims(
+                    memory_dir, old_fname, new_fname)
+            except Exception:
+                residuals = []
             restore_text = None
             if old_path.exists():
                 try:
@@ -594,7 +601,6 @@ def _online_supersede(memory_dir: Path, new_node: str, text: str,
                     _temporal.set_valid(memory_dir, old_fname, None, vt)
             except Exception:
                 pass  # best-effort close; the archive below preserves the body.
-            from .. import ia as _ia
             cascade = _ia.forget_node(memory_dir, old_fname, reason="supersede",
                                       superseded_by=new_fname,
                                       restore_text=restore_text)
@@ -602,9 +608,11 @@ def _online_supersede(memory_dir: Path, new_node: str, text: str,
                 memory_dir, old_fname, new_fname, cosine=cosine,
                 jaccard=c.get("jaccard"), mode="online", status="confirmed")
             _con.mark_supersession_confirmed(memory_dir, old_fname, new_fname)
-            result["superseded"].append(
-                {"old_id": old_fname, "cosine": cosine, "valid_to": vt,
-                 "cascade": cascade})
+            sup_entry = {"old_id": old_fname, "cosine": cosine, "valid_to": vt,
+                         "cascade": cascade}
+            if residuals:
+                sup_entry["residual_nodes"] = residuals
+            result["superseded"].append(sup_entry)
         else:
             # WEAKER / ambiguous / deferred / late-arriving hit -> record only.
             kwargs = {}
@@ -683,6 +691,15 @@ def memory_confirm_supersession(memory_dir: Path, old_id: str,
         vt = today
     p = _nodes_dir(memory_dir) / fname
     result: dict[str, Any] = {"old_id": fname, "valid_to": vt}
+    from .. import ia as _ia
+    if p.exists() and new_id:
+        try:
+            residuals = _ia.preserve_unaffected_subclaims(
+                memory_dir, fname, new_id)
+            if residuals:
+                result["residual_nodes"] = residuals
+        except Exception:
+            pass
     restore_text = None
     if p.exists():
         try:
@@ -704,7 +721,6 @@ def memory_confirm_supersession(memory_dir: Path, old_id: str,
         result["note"] = "node file absent; cascading edge purge only"
 
     # Step 2: RESTORABLE retire — reason="supersede" full-archives (R1) then cascades.
-    from .. import ia as _ia
     result["cascade"] = _ia.forget_node(memory_dir, fname, reason="supersede",
                                         db_dir=db_dir, superseded_by=new_id,
                                         restore_text=restore_text)

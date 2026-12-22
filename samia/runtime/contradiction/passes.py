@@ -382,6 +382,12 @@ def passive_sweep(memory_dir: Path,
                     except Exception:
                         restore_text = None
                 try:
+                    from samia.core import ia as _ia
+                    _ia.preserve_unaffected_subclaims(
+                        mem, f"{loser}.md", f"{winner}.md")
+                except Exception:
+                    pass
+                try:
                     from samia.core import temporal as _temporal
                     close_date = _temporal.successor_close_date(
                         mem, loser, winner, fallback=today)

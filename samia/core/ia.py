@@ -604,6 +604,86 @@ def _snapshot_graph_state(memory_dir: Path, fname: str,
     return snap
 
 
+_CLAIM_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+")
+_CLAIM_STOPWORDS = {
+    "a", "an", "the", "and", "or", "is", "are", "was", "were", "be", "been",
+    "of", "to", "in", "on", "at", "by", "for", "with", "from", "that", "this",
+    "it", "as", "has", "have", "had", "will", "would", "can", "could", "should",
+}
+
+
+def _claim_tokens(text: str) -> set[str]:
+    return {t for t in re.findall(r"[a-z0-9_]+", (text or "").lower())
+            if len(t) >= 2 and t not in _CLAIM_STOPWORDS}
+
+
+def preserve_unaffected_subclaims(memory_dir: Path, old_fname: str,
+                                  new_fname: str) -> list[str]:
+    """Split a compound node and preserve subclaims untouched by the successor.
+
+    What: compare sentence/line claim units of the old node against the new
+          successor's body. If the old node has both conflicting and unaffected
+          units, write the unaffected units as a new live sibling node inheriting
+          the old validity/confidence/provenance, returning its filename.
+    Why:  whole-node retirement of a compound claim can hide unrelated facts
+          (e.g. Host=A + License=MIT superseded by Host=B keeps License=MIT).
+    """
+    nodes = memory_dir / "nodes"
+    old_name = old_fname if old_fname.endswith(".md") else f"{old_fname}.md"
+    new_name = new_fname if new_fname.endswith(".md") else f"{new_fname}.md"
+    old_path = nodes / old_name
+    new_path = nodes / new_name
+    if not old_path.exists() or not new_path.exists():
+        return []
+    try:
+        parsed_old, old_body = _fm.parse(old_path.read_text(encoding="utf-8"))
+        _, new_body = _fm.parse(new_path.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    if parsed_old is None:
+        return []
+    units = [u.strip() for u in _CLAIM_SPLIT_RE.split(old_body or "")
+             if u.strip()]
+    if len(units) < 2:
+        return []
+    new_tokens = _claim_tokens(new_body)
+    if not new_tokens:
+        return []
+    conflicting: list[str] = []
+    unaffected: list[str] = []
+    for unit in units:
+        if _claim_tokens(unit) & new_tokens:
+            conflicting.append(unit)
+        else:
+            unaffected.append(unit)
+    if not conflicting or not unaffected:
+        return []
+    fm_old, order_old = parsed_old
+    old_stem = old_name[:-3]
+    base = f"{old_stem}_unaffected"
+    res_stem = base
+    i = 2
+    while (nodes / f"{res_stem}.md").exists() or res_stem in (old_stem,
+                                                              new_name[:-3]):
+        res_stem = f"{base}_{i}"
+        i += 1
+    fm_new = dict(fm_old)
+    old_title = str(fm_old.get("name") or old_stem)
+    fm_new["name"] = f"{old_title} (unaffected)"
+    fm_new["description"] = (
+        f"{fm_old.get('description', old_title)} — preserved unaffected subclaims")
+    fm_new["valid_to"] = "null"
+    fm_new["derived_from"] = old_name
+    order_new = list(order_old)
+    for key in ("name", "description", "valid_to", "derived_from"):
+        if key not in order_new:
+            order_new.append(key)
+    body_new = "\n".join(unaffected)
+    (nodes / f"{res_stem}.md").write_text(
+        _fm.serialize(fm_new, order_new, body_new), encoding="utf-8")
+    return [f"{res_stem}.md"]
+
+
 def _archive_superseded(memory_dir: Path, node: str, reason: str,
                         superseded_by: Optional[str],
                         db_dir: Optional[str] = None,

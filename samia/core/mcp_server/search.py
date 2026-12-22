@@ -662,6 +662,7 @@ def memory_temporal_query(
     top_k: int = 20,
     runtime: str | None = None,
     include_superseded: bool = False,
+    include_derived_confidence: bool = False,
 ) -> list[dict[str, Any]]:
     from .. import temporal as _tq
     at_d = _tq.parse_date(at) if at else None
@@ -674,6 +675,7 @@ def memory_temporal_query(
     results = _tq.query(
         memory_dir, at_d, since_d, rng, semantic, top_k,
         include_superseded=include_superseded,
+        include_derived_confidence=include_derived_confidence,
     )
     return _filter_by_runtime(results, runtime)
 # memory_temporal_query — Why: this is the thin MCP front for the valid-time recall — a

@@ -72,6 +72,60 @@ def _plant(md: Path) -> None:
     #     filter tests bound the result set meaningfully.
 
 
+class TestActionabilityAndDerivedConfidence(unittest.TestCase):
+    def test_pending_candidate_marks_temporal_query_results(self):
+        import datetime as _dt
+        from samia.runtime import contradiction as con
+        with tempfile.TemporaryDirectory() as tmp:
+            md = _mem(tmp)
+            (md / "nodes" / "a.md").write_text(
+                "---\nname: plan\nvalid_from: 2026-10-01\nvalid_to: null\n"
+                "---\nHost=A.\n", encoding="utf-8")
+            (md / "nodes" / "b.md").write_text(
+                "---\nname: plan\nvalid_from: 2026-10-01\nvalid_to: null\n"
+                "---\nHost=B.\n", encoding="utf-8")
+            con.record_supersession_candidate(
+                md, "a.md", "b.md", cosine=0.97, mode="online",
+                status="deferred-temporal-order")
+            out = temporal.query(
+                md, at=_dt.date(2026, 10, 15), since=None, range_pair=None,
+                semantic=None, top_k=10)
+            by = {h["node"]: h for h in out if "node" in h}
+            for n in ("a.md", "b.md"):
+                self.assertEqual(by[n]["actionability"], "pending_conflict")
+                self.assertIn("pending_status", by[n])
+                self.assertIn("conflicts_with", by[n])
+
+    def test_derived_confidence_uses_only_valid_applicable_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            md = _mem(tmp)
+            (md / "nodes" / "claim.md").write_text(
+                "---\nname: claim\nvalid_from: 2026-01-01\nvalid_to: null\n"
+                "confidence: 0.5\nevidence: [ev.md, old.md]\n---\nbody\n",
+                encoding="utf-8")
+            (md / "nodes" / "ev.md").write_text(
+                "---\nname: ev\nvalid_from: 2026-01-01\nvalid_to: null\n"
+                "confidence: 0.9\n---\nevidence body\n", encoding="utf-8")
+            (md / "nodes" / "old.md").write_text(
+                "---\nname: old\nvalid_from: 2026-01-01\n"
+                "valid_to: 2026-02-01\nconfidence: 0.1\n---\nold evidence\n",
+                encoding="utf-8")
+            res = temporal.derive_confidence(
+                md, "claim.md", as_of=__import__("datetime").date(2026, 3, 1))
+            self.assertEqual(res["stored_confidence"], 0.5)
+            self.assertEqual(res["derived_confidence"], 0.7)
+            self.assertEqual(len(res["evidence_used"]), 1)
+            self.assertTrue(any(s.get("reason") == "not_valid_at_as_of"
+                                for s in res["evidence_skipped"]))
+            q = temporal.query(
+                md, at=__import__("datetime").date(2026, 3, 1), since=None,
+                range_pair=None, semantic=None, top_k=10,
+                include_derived_confidence=True)
+            row = next(h for h in q if h.get("node") == "claim.md")
+            self.assertEqual(row["stored_confidence"], 0.5)
+            self.assertEqual(row["derived_confidence"], 0.7)
+
+
 class TestTemporalSemanticNoIndex(unittest.TestCase):
     """semantic= with NO vector index must fail soft, not SystemExit."""
 

@@ -87,6 +87,8 @@ def memory_temporal_query(
     range_to: str | None = None,
     semantic: str | None = None,
     top_k: int = 20,
+    include_superseded: bool = False,
+    include_derived_confidence: bool = False,
 ) -> list[dict[str, Any]]:
     """Bi-temporal query — filter nodes by event-time validity.
 
@@ -96,11 +98,15 @@ def memory_temporal_query(
     range_to:    ISO date — end of overlap range
     semantic:    optional text — pre-filter by top-k semantic match
     top_k:       result limit
+    include_superseded: include archived historical intervals
+    include_derived_confidence: include base + query-time derived confidence
     """
     return _mcps.memory_temporal_query(MEMORY_DIR, at=at, since=since,
                                          range_from=range_from,
                                          range_to=range_to,
-                                         semantic=semantic, top_k=top_k)
+                                         semantic=semantic, top_k=top_k,
+                                         include_superseded=include_superseded,
+                                         include_derived_confidence=include_derived_confidence)
 
 
 @mcp.tool()

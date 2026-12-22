@@ -357,6 +357,33 @@ class TestConfirmSupersessionRestorable(unittest.TestCase):
             # closed historical interval remains in archive metadata.
             self.assertEqual(arc["frontmatter_at_halt"]["valid_to"], "2026-06-07")
 
+    def test_confirm_preserves_unaffected_subclaims(self):
+        import datetime as _dt
+        with tempfile.TemporaryDirectory() as tmp, \
+                tempfile.TemporaryDirectory() as dbd:
+            md = _mem(tmp)
+            (md / "nodes" / "old.md").write_text(
+                "---\nname: project plan\nvalid_from: 2026-09-01\n"
+                "valid_to: null\nconfidence: 0.8\n---\n"
+                "Host=A. License=MIT.\n", encoding="utf-8")
+            (md / "nodes" / "new.md").write_text(
+                "---\nname: project plan\nvalid_from: 2026-10-01\n"
+                "valid_to: null\n---\nHost=B.\n", encoding="utf-8")
+            with mock.patch("samia.core.web_store._DEFAULT_DB_PATH",
+                            str(Path(dbd) / "edges.db")):
+                res = mcp_server.memory_confirm_supersession(
+                    md, "old", valid_to="2026-10-01", new_id="new")
+            self.assertTrue(res.get("residual_nodes"))
+            residual = res["residual_nodes"][0]
+            body = (md / "nodes" / residual).read_text(encoding="utf-8")
+            self.assertIn("License=MIT", body)
+            oct15 = temporal.query(
+                md, at=_dt.date(2026, 10, 15), since=None, range_pair=None,
+                semantic=None, top_k=10, include_superseded=True)
+            nodes = {h["node"] for h in oct15 if "node" in h}
+            self.assertIn("new.md", nodes)
+            self.assertIn(residual, nodes)
+
     def test_confirm_then_restore_byte_exact_round_trip(self):
         # R1 acceptance: confirm (reason="supersede") -> restore is byte-exact.
         with tempfile.TemporaryDirectory() as tmp, \
