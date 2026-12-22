@@ -295,8 +295,13 @@ def successor_close_date(memory_dir: Path, loser: str, winner: str,
 
 
 def _node_bounds_at(memory_dir: Path, fname: str,
-                    when: _dt.date | None = None) -> tuple:
-    """Find (fm, vf, vt, kind) for a node live or archived (matching when if given)."""
+                    when: _dt.date | None = None,
+                    record_cutoff: _dt.date | None = None) -> tuple:
+    """Find (fm, vf, vt, kind) for a node live or archived.
+
+    Filters by effective-time membership (when) and optionally by record-time
+    knowledge (record_cutoff: version must have been written/known by then).
+    """
     nodes = _nodes_dir(memory_dir)
     live = nodes / fname
     candidates = []
@@ -340,6 +345,16 @@ def _node_bounds_at(memory_dir: Path, fname: str,
                 candidates.append((fm, vf, vt, "archived"))
         except OSError:
             pass
+    if record_cutoff is not None:
+        filtered = []
+        for fm, vf, vt, kind in candidates:
+            known = parse_record_date(
+                fm.get("written_at") or fm.get("last_access")
+                or fm.get("valid_from"))
+            if known is not None and known > record_cutoff:
+                continue
+            filtered.append((fm, vf, vt, kind))
+        candidates = filtered
     if when is None:
         return candidates[0] if candidates else None
     for fm, vf, vt, kind in candidates:
@@ -521,10 +536,20 @@ def derive_confidence(memory_dir: Path, node_name: str,
             skipped.append({"evidence": ev_s,
                             "reason": "duplicate_evidence_alias"})
             continue
-        ev_meta = _node_bounds_at(memory_dir, ev_fname, when=when)
+        ev_meta = _node_bounds_at(memory_dir, ev_fname, when=when,
+                                  record_cutoff=record_cutoff)
         if ev_meta is None:
-            skipped.append({"evidence": ev_s,
-                            "reason": "node_not_valid_at_as_of"})
+            reason = "node_not_valid_at_as_of"
+            if record_cutoff is not None:
+                base_meta = _node_bounds_at(memory_dir, ev_fname, when=None)
+                if base_meta is not None:
+                    ev_fm0 = base_meta[0]
+                    known0 = parse_record_date(
+                        ev_fm0.get("written_at") or ev_fm0.get("last_access")
+                        or ev_fm0.get("valid_from"))
+                    if known0 is not None and known0 > record_cutoff:
+                        reason = "not_known_at_record_cutoff"
+            skipped.append({"evidence": ev_s, "reason": reason})
             continue
         seen_canon.add(ev_fname)
         if ev_fname in pending:

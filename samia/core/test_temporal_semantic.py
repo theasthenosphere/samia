@@ -126,6 +126,32 @@ class TestActionabilityAndDerivedConfidence(unittest.TestCase):
             self.assertEqual(row["derived_confidence"], 0.7)
 
 
+    def test_derived_confidence_skips_evidence_written_after_record_cutoff(self):
+        import datetime as _dt
+        with tempfile.TemporaryDirectory() as tmp:
+            md = _mem(tmp)
+            (md / "nodes" / "claim.md").write_text(
+                "---\nname: claim\nvalid_from: 2026-09-01\nvalid_to: null\n"
+                "confidence: 0.5\nevidence: [ev.md]\n"
+                "written_at: 2026-09-01T00:00:00Z\n---\nbody\n",
+                encoding="utf-8")
+            (md / "nodes" / "ev.md").write_text(
+                "---\nname: ev\nvalid_from: 2026-09-01\nvalid_to: null\n"
+                "confidence: 0.9\nwritten_at: 2026-09-03T00:00:00Z\n"
+                "---\nevidence body\n", encoding="utf-8")
+            before = temporal.derive_confidence(
+                md, "claim.md", as_of=_dt.date(2026, 9, 15),
+                record_cutoff=_dt.date(2026, 9, 2))
+            self.assertEqual(before["derived_confidence"], 0.5)
+            self.assertEqual(before["evidence_used"], [])
+            self.assertTrue(any(s.get("reason") == "not_known_at_record_cutoff"
+                                for s in before["evidence_skipped"]))
+            after = temporal.derive_confidence(
+                md, "claim.md", as_of=_dt.date(2026, 9, 15),
+                record_cutoff=_dt.date(2026, 9, 3))
+            self.assertEqual(after["derived_confidence"], 0.7)
+
+
 class TestHistoricalKnowledgeCutoff(unittest.TestCase):
     def test_six_case_effective_vs_record_cutoff_oracle(self):
         from unittest import mock as _mock
