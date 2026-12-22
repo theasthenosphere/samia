@@ -609,12 +609,33 @@ _CLAIM_STOPWORDS = {
     "a", "an", "the", "and", "or", "is", "are", "was", "were", "be", "been",
     "of", "to", "in", "on", "at", "by", "for", "with", "from", "that", "this",
     "it", "as", "has", "have", "had", "will", "would", "can", "could", "should",
+    "new", "old", "current", "now", "still", "also", "uses", "use", "using",
+}
+# Lightweight event/attribute synonym folding so paraphrased corrections still
+# match the old subclaim without relying on exact word overlap.
+_CLAIM_ATTR_TOKENS = {
+    "host", "hosts", "hosted", "hosting", "run", "runs", "running",
+    "operate", "operates", "operating", "serve", "serves", "serving",
+    "deploy", "deploys", "deployed", "deployment", "migrate", "migrates",
+    "migrated", "migration", "move", "moves", "moved", "switch", "switches",
+    "switched", "train", "trains", "training", "provider", "engine",
+    "backend", "platform", "compute", "storage", "database", "db", "model",
+    "version", "stack", "runs", "moved", "migrated", "switched",
 }
 
 
-def _claim_tokens(text: str) -> set[str]:
-    return {t for t in re.findall(r"[a-z0-9_]+", (text or "").lower())
-            if len(t) >= 2 and t not in _CLAIM_STOPWORDS}
+def _claim_tokens(text: str, drop: set[str] | None = None) -> set[str]:
+    out: set[str] = set()
+    for t in re.findall(r"[a-z0-9_]+", (text or "").lower()):
+        if len(t) < 2 or t in _CLAIM_STOPWORDS:
+            continue
+        if drop and t in drop:
+            continue
+        if t in _CLAIM_ATTR_TOKENS:
+            out.add("__attribute__")
+        else:
+            out.add(t)
+    return out
 
 
 def preserve_unaffected_subclaims(memory_dir: Path, old_fname: str,
@@ -642,23 +663,37 @@ def preserve_unaffected_subclaims(memory_dir: Path, old_fname: str,
         return []
     if parsed_old is None:
         return []
+    fm_old, order_old = parsed_old
     units = [u.strip() for u in _CLAIM_SPLIT_RE.split(old_body or "")
              if u.strip()]
     if len(units) < 2:
         return []
-    new_tokens = _claim_tokens(new_body)
+    # Shared project/title words are not evidence that two claims are the same
+    # subclaim; drop them from the comparison vocabulary.
+    title_tokens = set(re.findall(
+        r"[a-z0-9_]+",
+        " ".join([str(fm_old.get("name") or ""),
+                  str(fm_old.get("description") or "")]).lower()))
+    unit_raw = [set(re.findall(r"[a-z0-9_]+", u.lower())) for u in units]
+    common_tokens = set.intersection(*unit_raw) if unit_raw else set()
+    drop_tokens = title_tokens | common_tokens
+    new_tokens = _claim_tokens(new_body, drop=drop_tokens)
     if not new_tokens:
         return []
     conflicting: list[str] = []
     unaffected: list[str] = []
     for unit in units:
-        if _claim_tokens(unit) & new_tokens:
+        ut = _claim_tokens(unit, drop=drop_tokens)
+        if ut and (ut & new_tokens):
+            conflicting.append(unit)
+        elif not ut:
+            # A unit made only of shared project-name/stop words cannot be
+            # independently preserved; treat as conflicting to avoid reviving it.
             conflicting.append(unit)
         else:
             unaffected.append(unit)
     if not conflicting or not unaffected:
         return []
-    fm_old, order_old = parsed_old
     old_stem = old_name[:-3]
     base = f"{old_stem}_unaffected"
     res_stem = base
@@ -672,7 +707,11 @@ def preserve_unaffected_subclaims(memory_dir: Path, old_fname: str,
     fm_new["name"] = f"{old_title} (unaffected)"
     fm_new["description"] = (
         f"{fm_old.get('description', old_title)} — preserved unaffected subclaims")
-    fm_new["valid_to"] = "null"
+    old_vt = fm_old.get("valid_to")
+    fm_new["valid_to"] = (
+        str(old_vt) if old_vt is not None
+        and str(old_vt).strip().lower() not in ("", "none", "null", "~")
+        else "null")
     fm_new["derived_from"] = old_name
     order_new = list(order_old)
     for key in ("name", "description", "valid_to", "derived_from"):

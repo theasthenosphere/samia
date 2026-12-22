@@ -115,7 +115,7 @@ class TestActionabilityAndDerivedConfidence(unittest.TestCase):
             self.assertEqual(res["stored_confidence"], 0.5)
             self.assertEqual(res["derived_confidence"], 0.7)
             self.assertEqual(len(res["evidence_used"]), 1)
-            self.assertTrue(any(s.get("reason") == "not_valid_at_as_of"
+            self.assertTrue(any(s.get("reason") == "node_not_valid_at_as_of"
                                 for s in res["evidence_skipped"]))
             q = temporal.query(
                 md, at=__import__("datetime").date(2026, 3, 1), since=None,
